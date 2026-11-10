@@ -18,6 +18,8 @@ mod store;
 mod tray;
 mod ui;
 mod updater;
+#[cfg(windows)]
+mod winmove;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -209,6 +211,8 @@ fn main() -> eframe::Result {
             options,
             Box::new(|cc| {
                 UI_STARTED.store(true, Ordering::SeqCst);
+                #[cfg(windows)]
+                winmove::install(cc);
                 ui::theme::install_fonts(&cc.egui_ctx);
                 ui::theme::install_style(&cc.egui_ctx);
                 egui_extras::install_image_loaders(&cc.egui_ctx);

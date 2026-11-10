@@ -4,6 +4,12 @@ Toutes les évolutions notables de Cryptonaute, de la plus récente à la plus a
 Chaque section `## X.Y.Z` est aussi utilisée comme notes de la release GitHub et
 affichée dans l'application (*Options › Patch notes*).
 
+## 0.6.1 — 2026-11-10
+
+### Corrections
+- **Déplacement de la fenêtre plus fluide** sous Windows : l'interface n'est plus redessinée à chaque position pendant le déplacement, ce qui provoquait des saccades.
+- La fenêtre suit la souris dès le début du glisser-déposer par la barre de titre, sans que le curseur prenne d'avance.
+
 ## 0.6.0 — 2026-10-12
 
 ### Nouveautés

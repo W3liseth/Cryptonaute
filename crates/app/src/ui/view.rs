@@ -26,7 +26,24 @@ impl App {
         let controls_w = if MACOS { 0.0 } else { 46.0 * 3.0 };
         let drag = Rect::from_min_max(rect.min, Pos2::new(rect.right() - controls_w, rect.bottom()));
         let resp = ui.interact(drag, Id::new("titlebar-drag"), Sense::click_and_drag());
-        if resp.drag_started_by(PointerButton::Primary) {
+        // Le déplacement part après quelques pixels (en deçà, c'est un clic ou un
+        // double-clic). La souris a alors pris de l'avance : la fenêtre la rattrape
+        // avant que le système ne prenne le relais, sans quoi elle resterait décalée.
+        let sent = resp.id.with("start-drag");
+        let (down, delta, outer, maximized) = ctx.input(|i| {
+            let delta = match (i.pointer.press_origin(), i.pointer.latest_pos()) {
+                (Some(a), Some(b)) => b - a,
+                _ => Vec2::ZERO,
+            };
+            (i.pointer.button_down(PointerButton::Primary), delta, i.viewport().outer_rect, i.viewport().maximized.unwrap_or(false))
+        });
+        if !down {
+            ctx.data_mut(|d| d.remove::<bool>(sent));
+        } else if delta.length() >= 3.0 && resp.is_pointer_button_down_on() && !ctx.data(|d| d.get_temp::<bool>(sent).unwrap_or(false)) {
+            ctx.data_mut(|d| d.insert_temp(sent, true));
+            if let (Some(outer), false) = (outer, maximized) {
+                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(outer.min + delta));
+            }
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
         if resp.double_clicked() {
