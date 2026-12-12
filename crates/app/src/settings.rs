@@ -2,6 +2,7 @@
 //! données (voir `paths`).
 //! (Le lancement au démarrage est géré par le système : voir `autostart`.)
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -15,6 +16,9 @@ pub struct Settings {
     pub show_tray: bool,
     /// Rechercher automatiquement les mises à jour (au démarrage puis toutes les 6 h).
     pub auto_update: bool,
+    /// Interface réseau imposée à chaque tunnel (nom du tunnel → nom de
+    /// l'interface). Un tunnel absent utilise toutes les interfaces.
+    pub tunnel_interfaces: BTreeMap<String, String>,
 }
 
 impl Default for Settings {
@@ -22,6 +26,7 @@ impl Default for Settings {
         Settings {
             show_tray: true,
             auto_update: true,
+            tunnel_interfaces: BTreeMap::new(),
         }
     }
 }
@@ -44,4 +49,28 @@ pub fn save(settings: &Settings) -> Result<(), String> {
     }
     let json = serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?;
     fs::write(&path, json).map_err(|e| format!("enregistrement des options : {e}"))
+}
+
+/// Interface réseau imposée au tunnel `name`, s'il y en a une.
+pub fn tunnel_interface(name: &str) -> Option<String> {
+    load().tunnel_interfaces.get(name).cloned()
+}
+
+/// Impose (ou non) une interface au tunnel `name`, renommé depuis `previous` le cas
+/// échéant. Ne fait rien si rien ne change.
+pub fn set_tunnel_interface(name: &str, previous: Option<&str>, interface: Option<String>) -> Result<(), String> {
+    let mut settings = load();
+    let map = &mut settings.tunnel_interfaces;
+    let before = map.clone();
+    if let Some(prev) = previous {
+        map.remove(prev);
+    }
+    match interface {
+        Some(i) => map.insert(name.to_string(), i),
+        None => map.remove(name),
+    };
+    if *map == before {
+        return Ok(());
+    }
+    save(&settings)
 }

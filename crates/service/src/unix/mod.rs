@@ -6,6 +6,7 @@ mod firewall;
 pub mod install;
 mod server;
 pub mod tunnel;
+mod via;
 
 use std::sync::Arc;
 

@@ -8,7 +8,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
 use cryptonaute_common::config::{self, TunnelSummary, WgConfig};
-use cryptonaute_common::ipc::{ServiceStatus, TunnelStatus};
+use cryptonaute_common::ipc::{NetInterface, ServiceStatus, TunnelStatus};
 use eframe::egui;
 
 use super::changelog::{self, Release};
@@ -149,6 +149,9 @@ pub struct App {
     pub scroll_to_bottom: bool,
     /// Plafond de cadence (rendu sans synchronisation verticale).
     pub pacer: super::Pacer,
+    /// Interfaces réseau proposées pour les tunnels (`None` : pas encore lues).
+    pub interfaces: Option<Result<Vec<NetInterface>, String>>,
+    pub loading_interfaces: bool,
 }
 
 pub type UpdateInfoView = updater::UpdateInfo;
@@ -180,9 +183,12 @@ impl App {
             scene: super::debug::Scene::from_env(),
             scroll_to_bottom: false,
             pacer: super::Pacer::default(),
+            interfaces: None,
+            loading_interfaces: false,
         };
         app.refresh_options();
         app.load_tunnels(None);
+        app.refresh_interfaces();
         spawn_poller(ctx.clone());
         app
     }
@@ -401,6 +407,45 @@ impl App {
                 }
             },
         );
+    }
+
+    // ---------- Interface réseau ----------
+
+    /// Relit la liste des interfaces réseau auprès du service.
+    pub fn refresh_interfaces(&mut self) {
+        if self.loading_interfaces {
+            return;
+        }
+        self.loading_interfaces = true;
+        let backend = self.backend.clone();
+        events::spawn(
+            move || backend.interfaces(),
+            |app, result| {
+                app.loading_interfaces = false;
+                app.interfaces = Some(result);
+            },
+        );
+    }
+
+    /// Impose une interface réseau au tunnel `name` (`None` : toutes).
+    pub fn set_tunnel_interface(&mut self, name: &str, interface: Option<String>) {
+        let label = interface.clone();
+        match self.backend.set_interface(name, interface) {
+            Ok(()) => {
+                self.load_tunnels(None);
+                self.toast(
+                    match label {
+                        Some(i) => format!("« {name} » passera par « {i} »"),
+                        None => format!("« {name} » utilisera toutes les interfaces réseau"),
+                    },
+                    ToastKind::Success,
+                );
+                if self.is_active(name) {
+                    self.toast_for("Reconnectez le tunnel pour appliquer ce choix", ToastKind::Info, 5.5);
+                }
+            }
+            Err(e) => self.toast(e, ToastKind::Error),
+        }
     }
 
     // ---------- Notifications ----------

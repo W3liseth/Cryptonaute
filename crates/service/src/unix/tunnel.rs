@@ -12,6 +12,7 @@ use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 
 use anyhow::{anyhow, Context};
 use cryptonaute_common::config::{Endpoint, WgConfig};
+use cryptonaute_common::ipc::NetInterface;
 use defguard_wireguard_rs::dns::DnsConfig;
 #[cfg(target_os = "linux")]
 use defguard_wireguard_rs::Kernel;
@@ -20,7 +21,8 @@ use defguard_wireguard_rs::net::IpAddrMask;
 use defguard_wireguard_rs::peer::Peer;
 use defguard_wireguard_rs::{InterfaceConfiguration, Userspace, WGApi, WireguardInterfaceApi};
 
-use crate::manager::{Active, Backend, Manager, Stats};
+use super::via;
+use crate::manager::{check_shared_endpoints, Active, Backend, Manager, Stats};
 
 const DEFAULT_MTU: u32 = 1420;
 
@@ -175,7 +177,7 @@ fn apply_dns(api: &Api, cfg: &WgConfig) -> anyhow::Result<()> {
 impl Backend for Defguard {
     type Tunnel = Tunnel;
 
-    fn up(&self, _name: &str, cfg: &WgConfig, others: &[Active<Tunnel>]) -> anyhow::Result<Tunnel> {
+    fn up(&self, _name: &str, cfg: &WgConfig, bind_to: Option<&str>, others: &[Active<Tunnel>]) -> anyhow::Result<Tunnel> {
         let mut peers = Vec::with_capacity(cfg.peers.len());
         let mut endpoints = Vec::with_capacity(cfg.peers.len());
         for p in &cfg.peers {
@@ -189,13 +191,29 @@ impl Backend for Defguard {
             peers.push(peer);
         }
 
+        let ips: Vec<IpAddr> = endpoints.iter().map(SocketAddr::ip).collect();
+        check_shared_endpoints(&ips, bind_to, others, |t: &Tunnel| t.endpoints.iter().map(SocketAddr::ip).collect())?;
+
         // Routes d'hôte vers les endpoints : à nous si elles n'existaient pas encore,
         // ou si un autre tunnel actif les a posées (même serveur).
         let mut pinned: Vec<SocketAddr> = Vec::new();
+        // Endpoints dont la route doit passer par l'interface imposée (non partagés).
+        let mut to_bind: Vec<IpAddr> = Vec::new();
         for ep in &endpoints {
+            if pinned.iter().any(|p| p.ip() == ep.ip()) {
+                continue;
+            }
             let shared = others.iter().any(|a| a.tunnel.pinned.iter().any(|o| o.ip() == ep.ip()));
-            if !pinned.iter().any(|p| p.ip() == ep.ip()) && (shared || !host_route_exists(ep.ip())) {
+            if shared {
                 pinned.push(*ep);
+            } else if !host_route_exists(ep.ip()) {
+                pinned.push(*ep);
+                to_bind.push(ep.ip());
+            } else if let Some(dev) = bind_to {
+                anyhow::bail!(
+                    "une route vers {} existe déjà : impossible de joindre ce serveur par « {dev} »",
+                    ep.ip()
+                );
             }
         }
 
@@ -204,6 +222,15 @@ impl Backend for Defguard {
         let full = cfg.is_full_tunnel();
 
         let setup = || -> anyhow::Result<()> {
+            // Interface imposée (Linux) : la route d'hôte est aussi posée avant la
+            // configuration du pair, pour que la première poignée de main (et
+            // l'adresse source que WireGuard mémorise) passe déjà par elle.
+            #[cfg(target_os = "linux")]
+            if let Some(dev) = bind_to {
+                for ip in &to_bind {
+                    via::bind_endpoint(*ip, dev)?;
+                }
+            }
             // Tunnel complet sous Linux : les paquets WireGuard sont marqués (fwmark) pour
             // échapper à la table du tunnel, et la marque doit être restaurée sur les
             // réponses (règles nftables, comme `wg-quick`). Les règles sont posées avant
@@ -233,6 +260,13 @@ impl Backend for Defguard {
                 .context("configuration de l'interface WireGuard refusée")?;
             api.configure_peer_routing(&peers)
                 .context("configuration des routes impossible")?;
+            // La bibliothèque remplace la route d'hôte par une route via la passerelle
+            // par défaut : on repose la nôtre après elle.
+            if let Some(dev) = bind_to {
+                for ip in &to_bind {
+                    via::bind_endpoint(*ip, dev)?;
+                }
+            }
             // Sous macOS, le DNS est global : il est appliqué par `changed`.
             #[cfg(target_os = "linux")]
             apply_dns(&api, cfg)?;
@@ -272,6 +306,11 @@ impl Backend for Defguard {
             }
         }
         stats
+    }
+
+    fn interfaces(&self, active: &[Active<Tunnel>]) -> anyhow::Result<Vec<NetInterface>> {
+        let ours: Vec<&str> = active.iter().map(|a| a.tunnel.ifname.as_str()).collect();
+        via::interfaces(&ours)
     }
 
     /// Sous macOS, les serveurs DNS sont globaux (`networksetup`) et effacés à la

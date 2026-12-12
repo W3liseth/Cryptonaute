@@ -45,12 +45,18 @@ impl Scene {
         scene.step += 1;
         let elapsed = app.now - scene.started;
         let delay = match scene.name.as_str() {
-            "connected" | "multi" | "scrolled" | "hide-show" => 6.0,
+            "connected" | "multi" | "scrolled" | "network" | "network-menu" | "hide-show" => 6.0,
             _ => 2.5,
         };
         if scene.name == "multi" && scene.step > 1 && elapsed > 2.2 && !app.is_active("homelab") && app.pending.is_none() {
             app.select("homelab");
             app.toggle_power();
+        }
+        // Menu « Réseau » ouvert, une fois la vue défilée jusqu'en bas.
+        if scene.name == "network-menu" && elapsed > 4.0 {
+            if let Some(name) = app.selected.clone() {
+                egui::Popup::open_id(ctx, egui::Id::new(format!("network-{name}")).with("menu"));
+            }
         }
         if let Some(path) = &scene.output {
             if elapsed > delay && !scene.requested {
@@ -88,6 +94,12 @@ impl Scene {
             }
             "scrolled" => {
                 app.select("bureau-paris");
+                app.toggle_power();
+                app.scroll_to_bottom = true;
+            }
+            "network" | "network-menu" => {
+                app.select("bureau-paris");
+                app.set_tunnel_interface("bureau-paris", Some("Wi-Fi".into()));
                 app.toggle_power();
                 app.scroll_to_bottom = true;
             }

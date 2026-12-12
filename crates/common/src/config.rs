@@ -498,6 +498,21 @@ pub struct PeerSummary {
 }
 
 /// Valide un nom de tunnel : utilisé comme nom de fichier et nom d'adaptateur réseau.
+/// Longueur maximale d'un nom d'interface réseau (alias Windows compris).
+pub const MAX_INTERFACE_NAME_LEN: usize = 128;
+
+/// Vérifie un nom d'interface réseau reçu du client : il est ensuite passé en
+/// argument (jamais à un shell) aux outils réseau du système.
+pub fn validate_interface_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.chars().count() > MAX_INTERFACE_NAME_LEN {
+        return Err("nom d'interface réseau invalide".into());
+    }
+    if name.starts_with('-') || name.chars().any(|c| c.is_control() || c == '/' || c == '\\') {
+        return Err(format!("nom d'interface réseau invalide : {name:?}"));
+    }
+    Ok(())
+}
+
 pub fn validate_tunnel_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("le nom du tunnel est requis".into());
@@ -620,6 +635,18 @@ PersistentKeepalive = 25
         assert!(validate_tunnel_name("com1").is_err());
         assert!(validate_tunnel_name("../x").is_err());
         assert!(validate_tunnel_name(&"x".repeat(33)).is_err());
+    }
+
+    #[test]
+    fn interface_names() {
+        assert!(validate_interface_name("Wi-Fi").is_ok());
+        assert!(validate_interface_name("Ethernet 2").is_ok());
+        assert!(validate_interface_name("wlp3s0").is_ok());
+        assert!(validate_interface_name("").is_err());
+        assert!(validate_interface_name("-x").is_err());
+        assert!(validate_interface_name("a/b").is_err());
+        assert!(validate_interface_name("a\nb").is_err());
+        assert!(validate_interface_name(&"x".repeat(129)).is_err());
     }
 
     fn tunnel(address: &str, allowed: &str) -> WgConfig {

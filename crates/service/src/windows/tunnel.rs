@@ -10,10 +10,11 @@ use std::sync::Mutex;
 
 use anyhow::{anyhow, Context};
 use cryptonaute_common::config::{Endpoint, WgConfig};
+use cryptonaute_common::ipc::NetInterface;
 use wireguard_nt::{Adapter, SetInterface, SetPeer, Wireguard};
 
 use super::net;
-use crate::manager::{Active, Backend, Manager, Stats};
+use crate::manager::{check_shared_endpoints, Active, Backend, Manager, Stats};
 
 const ADAPTER_POOL: &str = "Cryptonaute";
 
@@ -27,8 +28,9 @@ pub struct WireGuardNt {
 pub struct Tunnel {
     adapter: Adapter,
     luid: u64,
-    endpoint: SocketAddr,
-    /// Routes vers les endpoints posées par Cryptonaute (tunnel partiel).
+    endpoints: Vec<SocketAddr>,
+    /// Routes vers les endpoints posées par Cryptonaute (tunnel partiel, ou
+    /// tunnel lié à une interface réseau).
     pinned: Vec<net::PinnedRoute>,
 }
 
@@ -71,8 +73,9 @@ impl WireGuardNt {
 impl Backend for WireGuardNt {
     type Tunnel = Tunnel;
 
-    fn up(&self, name: &str, cfg: &WgConfig, others: &[Active<Tunnel>]) -> anyhow::Result<Tunnel> {
+    fn up(&self, name: &str, cfg: &WgConfig, via: Option<&str>, others: &[Active<Tunnel>]) -> anyhow::Result<Tunnel> {
         let driver = self.driver()?;
+        let via = via.map(|alias| net::luid_of_alias(alias).map(|l| (alias, l))).transpose()?;
 
         let mut peers = Vec::with_capacity(cfg.peers.len());
         for p in &cfg.peers {
@@ -89,6 +92,33 @@ impl Backend for WireGuardNt {
             });
         }
         let endpoints: Vec<SocketAddr> = peers.iter().map(|p| p.endpoint).collect();
+        let ips: Vec<IpAddr> = endpoints.iter().map(SocketAddr::ip).collect();
+        check_shared_endpoints(&ips, via.map(|(a, _)| a), others, |t: &Tunnel| {
+            t.endpoints.iter().map(SocketAddr::ip).collect()
+        })?;
+
+        // Route d'hôte déjà posée pour un autre tunnel vers le même serveur : partagée
+        // (même interface, vérifié ci-dessus).
+        let shared: Vec<net::PinnedRoute> = others
+            .iter()
+            .flat_map(|a| &a.tunnel.pinned)
+            .filter(|r| ips.contains(&r.ip))
+            .cloned()
+            .collect();
+        let missing: Vec<IpAddr> = ips.iter().copied().filter(|ip| !shared.iter().any(|r| r.ip == *ip)).collect();
+
+        // Interface imposée : les endpoints y sont épinglés avant la création de
+        // l'adaptateur, pour que la première poignée de main passe déjà par elle.
+        let bound = match via {
+            Some((alias, luid)) => Some(shared.iter().cloned().chain(net::pin_endpoints_via(&missing, luid, alias)?).collect::<Vec<_>>()),
+            None => None,
+        };
+        // Retire les routes posées ici si l'activation échoue.
+        let release = |pinned: &[net::PinnedRoute]| {
+            let ours: Vec<net::PinnedRoute> =
+                pinned.iter().filter(|r| !shared.iter().any(|s| s.ip == r.ip)).cloned().collect();
+            net::unpin(&ours);
+        };
 
         let mut iface = SetInterface {
             listen_port: cfg.interface.listen_port,
@@ -97,8 +127,13 @@ impl Backend for WireGuardNt {
             peers,
         };
 
-        let adapter = Adapter::create(&driver, ADAPTER_POOL, name, None)
-            .context("création de l'adaptateur WireGuard impossible")?;
+        let adapter = match Adapter::create(&driver, ADAPTER_POOL, name, None) {
+            Ok(a) => a,
+            Err(e) => {
+                release(bound.as_deref().unwrap_or_default());
+                return Err(anyhow!(e).context("création de l'adaptateur WireGuard impossible"));
+            }
+        };
         let result = adapter.set_config(&iface);
         // Efface les copies des clés secrètes dès qu'elles ont été transmises au pilote.
         if let Some(k) = iface.private_key.as_mut() {
@@ -109,41 +144,35 @@ impl Backend for WireGuardNt {
                 k.fill(0);
             }
         }
-        result.context("configuration de l'interface WireGuard refusée")?;
-
         let luid = adapter.get_luid();
         let full = cfg.is_full_tunnel();
-        net::configure(luid, cfg, full)?;
-        adapter.up().context("activation de l'adaptateur impossible")?;
+        let configured = result
+            .context("configuration de l'interface WireGuard refusée")
+            .and_then(|()| net::configure(luid, cfg, full))
+            .and_then(|()| adapter.up().context("activation de l'adaptateur impossible"));
+        if let Err(e) = configured {
+            release(bound.as_deref().unwrap_or_default());
+            return Err(e);
+        }
         // L'adaptateur est supprimé (avec adresses et routes) si une étape échoue,
         // car `adapter` est libéré en sortie de fonction.
 
         // WireGuardNT n'exclut que son propre adaptateur pour joindre ses pairs : sans
         // route dédiée, ceux d'un tunnel partiel passeraient par la route par défaut
         // d'un tunnel complet actif. On les épingle sur la passerelle physique.
-        let pinned = if full {
-            Vec::new()
-        } else {
-            // Route déjà posée pour un autre tunnel vers le même serveur : partagée.
-            let shared: Vec<net::PinnedRoute> = others
-                .iter()
-                .flat_map(|a| &a.tunnel.pinned)
-                .filter(|r| endpoints.iter().any(|e| e.ip() == r.ip))
-                .cloned()
-                .collect();
-            let missing: Vec<IpAddr> = endpoints
-                .iter()
-                .map(SocketAddr::ip)
-                .filter(|ip| !shared.iter().any(|r| r.ip == *ip))
-                .collect();
-            let ours: Vec<u64> = others.iter().map(|a| a.tunnel.luid).chain([luid]).collect();
-            shared.into_iter().chain(net::pin_endpoints(&missing, &ours)).collect()
+        let pinned = match bound {
+            Some(pinned) => pinned,
+            None if full => Vec::new(),
+            None => {
+                let ours: Vec<u64> = others.iter().map(|a| a.tunnel.luid).chain([luid]).collect();
+                shared.into_iter().chain(net::pin_endpoints(&missing, &ours)).collect()
+            }
         };
 
         Ok(Tunnel {
             adapter,
             luid,
-            endpoint: endpoints[0],
+            endpoints,
             pinned,
         })
     }
@@ -164,7 +193,7 @@ impl Backend for WireGuardNt {
 
     fn stats(&self, tunnel: &Tunnel) -> Stats {
         let mut stats = Stats {
-            endpoint: Some(tunnel.endpoint.to_string()),
+            endpoint: tunnel.endpoints.first().map(ToString::to_string),
             ..Stats::default()
         };
         // `get_config` utilise des assertions internes : on isole un éventuel panic.
@@ -179,5 +208,10 @@ impl Backend for WireGuardNt {
             }
         }
         stats
+    }
+
+    fn interfaces(&self, active: &[Active<Tunnel>]) -> anyhow::Result<Vec<NetInterface>> {
+        let ours: Vec<u64> = active.iter().map(|a| a.tunnel.luid).collect();
+        Ok(net::interfaces(&ours))
     }
 }

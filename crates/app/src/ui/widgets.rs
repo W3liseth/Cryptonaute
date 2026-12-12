@@ -391,3 +391,91 @@ pub fn text(ui: &mut Ui, job: LayoutJob) -> Response {
     response
 }
 
+
+/// Élément d'une [`dropdown`] : libellé, description facultative, choix actuel.
+pub struct DropOption<'a> {
+    pub label: &'a str,
+    pub hint: &'a str,
+    pub selected: bool,
+}
+
+/// Fond opaque des menus déroulants (au-dessus des cartes « verre »).
+const MENU_FILL: Color32 = Color32::from_rgb(0x15, 0x17, 0x26);
+
+/// Liste déroulante du thème : champ avec chevron, menu sombre à coins arrondis.
+/// Renvoie la réponse du champ (`clicked()` à l'ouverture) et l'élément choisi.
+pub fn dropdown(ui: &mut Ui, id: Id, text: &str, options: &[DropOption], width: f32, accent: Accent) -> (Response, Option<usize>) {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
+    let popup_id = id.with("menu");
+    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let hover = hover_anim(ui, response.id, response.hovered());
+    let focus = ui.ctx().animate_bool_with_time(id.with("open"), open, 0.2);
+    field_frame(ui, rect, 10.0, focus, false, accent, theme::lerp(theme::SURFACE, theme::SURFACE_2, hover));
+
+    let mut job = theme::job(text, 13.0, Weight::Regular, theme::TEXT);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 44.0);
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(Pos2::new(rect.left() + 12.0, rect.center().y - galley.size().y / 2.0), galley, theme::TEXT);
+
+    // Chevron, retourné quand le menu est ouvert.
+    let c = Pos2::new(rect.right() - 17.0, rect.center().y);
+    let dy = 2.5 * (1.0 - 2.0 * focus);
+    let color = theme::lerp(theme::MUTED, theme::TEXT, hover.max(focus));
+    ui.painter().line(
+        vec![c + Vec2::new(-4.5, -dy), c + Vec2::new(0.0, dy), c + Vec2::new(4.5, -dy)],
+        Stroke::new(1.6, color),
+    );
+
+    let mut picked = None;
+    let frame = egui::Frame::new()
+        .fill(MENU_FILL)
+        .stroke(Stroke::new(1.0, theme::BORDER_STRONG))
+        .corner_radius(12.0)
+        .inner_margin(6.0)
+        .shadow(egui::Shadow { offset: [0, 10], blur: 28, spread: 0, color: Color32::from_black_alpha(140) });
+    egui::Popup::from_toggle_button_response(&response)
+        .id(popup_id)
+        .width(width)
+        .gap(6.0)
+        .frame(frame)
+        .show(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let inner_w = width - 12.0;
+            for (i, o) in options.iter().enumerate() {
+                let height = if o.hint.is_empty() { 32.0 } else { 44.0 };
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(inner_w, height), Sense::click());
+                let h = hover_anim(ui, resp.id, resp.hovered());
+                let fill = if o.selected {
+                    theme::fade(accent.a1, 0.14 + 0.06 * h)
+                } else {
+                    theme::fade(theme::SURFACE_3, h)
+                };
+                ui.painter().rect_filled(r, cr(8.0), fill);
+                let text_w = r.width() - 44.0;
+                let mut lj = theme::job(o.label, 13.0, if o.selected { Weight::Semibold } else { Weight::Regular }, theme::TEXT);
+                lj.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+                let lg = ui.painter().layout_job(lj);
+                let mut block = lg.size().y;
+                let hg = (!o.hint.is_empty()).then(|| {
+                    let mut hj = theme::job(o.hint, 11.5, Weight::Regular, theme::MUTED);
+                    hj.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+                    let g = ui.painter().layout_job(hj);
+                    block += 2.0 + g.size().y;
+                    g
+                });
+                let mut y = r.center().y - block / 2.0;
+                ui.painter().galley(Pos2::new(r.left() + 10.0, y), lg.clone(), theme::TEXT);
+                y += lg.size().y + 2.0;
+                if let Some(g) = hg {
+                    ui.painter().galley(Pos2::new(r.left() + 10.0, y), g, theme::MUTED);
+                }
+                if o.selected {
+                    icons::paint_centered(ui, Icon::Check, Pos2::new(r.right() - 16.0, r.center().y), 15.0, accent.a2);
+                }
+                if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    picked = Some(i);
+                }
+            }
+        });
+    (response.on_hover_cursor(CursorIcon::PointingHand), picked)
+}

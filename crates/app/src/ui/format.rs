@@ -69,6 +69,12 @@ pub fn now_secs() -> f64 {
         .unwrap_or(0.0)
 }
 
+/// Met la première lettre en majuscule (messages d'erreur affichés seuls).
+pub fn capitalize(s: &str) -> String {
+    let mut chars = s.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

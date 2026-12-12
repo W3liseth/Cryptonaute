@@ -10,11 +10,12 @@
 //!
 //! La création des interfaces est déléguée au [`Backend`] de la plateforme.
 
+use std::net::IpAddr;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use cryptonaute_common::config::{validate_tunnel_name, WgConfig};
-use cryptonaute_common::ipc::{ServiceStatus, TunnelStatus, MAX_ACTIVE_TUNNELS};
+use cryptonaute_common::config::{validate_interface_name, validate_tunnel_name, WgConfig};
+use cryptonaute_common::ipc::{NetInterface, ServiceStatus, TunnelStatus, MAX_ACTIVE_TUNNELS};
 
 /// Compteurs d'un tunnel actif.
 #[derive(Default)]
@@ -29,6 +30,8 @@ pub struct Stats {
 pub struct Active<T> {
     pub name: String,
     pub cfg: WgConfig,
+    /// Interface réseau imposée pour joindre les serveurs (`None` : automatique).
+    pub interface: Option<String>,
     pub since: SystemTime,
     pub tunnel: T,
 }
@@ -38,8 +41,16 @@ pub trait Backend {
     type Tunnel: Send;
 
     /// Crée et configure l'interface du tunnel `name`, à côté des tunnels `others`
-    /// déjà actifs. En cas d'échec, plus rien ne doit subsister de l'interface.
-    fn up(&self, name: &str, cfg: &WgConfig, others: &[Active<Self::Tunnel>]) -> anyhow::Result<Self::Tunnel>;
+    /// déjà actifs. Si `via` est donnée, les serveurs du tunnel sont joints par
+    /// cette interface réseau uniquement. En cas d'échec, plus rien ne doit
+    /// subsister de l'interface.
+    fn up(
+        &self,
+        name: &str,
+        cfg: &WgConfig,
+        via: Option<&str>,
+        others: &[Active<Self::Tunnel>],
+    ) -> anyhow::Result<Self::Tunnel>;
 
     /// Supprime l'interface du tunnel, avec ses routes et son DNS. Les routes
     /// encore utiles aux tunnels `remaining` (même serveur) sont conservées.
@@ -47,8 +58,35 @@ pub trait Backend {
 
     fn stats(&self, tunnel: &Self::Tunnel) -> Stats;
 
+    /// Interfaces réseau par lesquelles un tunnel peut joindre ses serveurs.
+    fn interfaces(&self, active: &[Active<Self::Tunnel>]) -> anyhow::Result<Vec<NetInterface>>;
+
     /// Appelé après chaque changement de l'ensemble des tunnels actifs.
     fn changed(&self, _active: &[Active<Self::Tunnel>]) {}
+}
+
+/// Refuse qu'un serveur soit joint par deux interfaces différentes : la route
+/// d'hôte vers un endpoint est commune à tous les tunnels qui le joignent.
+/// `endpoints` donne les adresses des serveurs d'un tunnel actif.
+pub fn check_shared_endpoints<T>(
+    ips: &[IpAddr],
+    via: Option<&str>,
+    others: &[Active<T>],
+    endpoints: impl Fn(&T) -> Vec<IpAddr>,
+) -> anyhow::Result<()> {
+    for a in others {
+        if a.interface.as_deref() == via {
+            continue;
+        }
+        if let Some(ip) = endpoints(&a.tunnel).into_iter().find(|ip| ips.contains(ip)) {
+            let how = a.interface.as_deref().map_or("avec l'interface automatique".to_string(), |i| format!("par « {i} »"));
+            anyhow::bail!(
+                "« {} » joint déjà le serveur {ip} {how} : un même serveur ne peut pas être joint par deux interfaces différentes",
+                a.name
+            );
+        }
+    }
+    Ok(())
 }
 
 struct Inner<T> {
@@ -96,6 +134,7 @@ impl<B: Backend> Manager<B> {
                         tx_bytes: stats.tx_bytes,
                         last_handshake: stats.last_handshake,
                         endpoint: stats.endpoint,
+                        interface: a.interface.clone(),
                     }
                 })
                 .collect(),
@@ -103,8 +142,16 @@ impl<B: Backend> Manager<B> {
         }
     }
 
-    pub fn connect(&self, name: &str, config_text: &str) -> Result<ServiceStatus, String> {
+    pub fn interfaces(&self) -> Result<Vec<NetInterface>, String> {
+        let inner = self.lock();
+        self.backend.interfaces(&inner.active).map_err(|e| format!("{e:#}"))
+    }
+
+    pub fn connect(&self, name: &str, config_text: &str, via: Option<&str>) -> Result<ServiceStatus, String> {
         validate_tunnel_name(name)?;
+        if let Some(i) = via {
+            validate_interface_name(i)?;
+        }
         // Le service revalide toujours la configuration : le client n'est pas digne de confiance.
         let cfg = WgConfig::parse(config_text).map_err(|e| e.to_string())?;
         let full = cfg.is_full_tunnel();
@@ -146,16 +193,18 @@ impl<B: Backend> Manager<B> {
         }
         inner.last_error = None;
 
-        match self.backend.up(name, &cfg, &inner.active) {
+        match self.backend.up(name, &cfg, via, &inner.active) {
             Ok(tunnel) => {
                 log::info!(
-                    "tunnel « {name} » actif ({}, {} tunnel(s) actif(s))",
+                    "tunnel « {name} » actif ({}, {}, {} tunnel(s) actif(s))",
                     if full { "complet" } else { "partiel" },
+                    via.map_or("interface automatique".to_string(), |i| format!("via « {i} »")),
                     inner.active.len() + 1
                 );
                 inner.active.push(Active {
                     name: name.to_string(),
                     cfg,
+                    interface: via.map(str::to_string),
                     since: SystemTime::now(),
                     tunnel,
                 });
@@ -213,7 +262,7 @@ mod tests {
     impl Backend for Fake {
         type Tunnel = String;
 
-        fn up(&self, name: &str, _cfg: &WgConfig, _others: &[Active<String>]) -> anyhow::Result<String> {
+        fn up(&self, name: &str, _cfg: &WgConfig, _via: Option<&str>, _others: &[Active<String>]) -> anyhow::Result<String> {
             if name == "panne" {
                 anyhow::bail!("échec simulé");
             }
@@ -227,6 +276,10 @@ mod tests {
 
         fn stats(&self, _tunnel: &String) -> Stats {
             Stats::default()
+        }
+
+        fn interfaces(&self, _active: &[Active<String>]) -> anyhow::Result<Vec<NetInterface>> {
+            Ok(Vec::new())
         }
     }
 
@@ -248,24 +301,24 @@ mod tests {
         let usa = config("10.2.0.2/32", "0.0.0.0/0, ::/0");
         let infra = config("10.8.0.2/32", "10.8.0.0/24");
 
-        m.connect("usa", &usa).unwrap();
-        let st = m.connect("infra", &infra).unwrap();
+        m.connect("usa", &usa, None).unwrap();
+        let st = m.connect("infra", &infra, None).unwrap();
         assert_eq!(names(&st), ["usa", "infra"]);
         assert!(st.tunnel("usa").unwrap().full_tunnel);
         assert!(!st.tunnel("infra").unwrap().full_tunnel);
 
         // Un second tunnel complet remplace le premier, le partiel reste actif.
-        let st = m.connect("japon", &config("10.3.0.2/32", "0.0.0.0/0")).unwrap();
+        let st = m.connect("japon", &config("10.3.0.2/32", "0.0.0.0/0"), None).unwrap();
         assert_eq!(names(&st), ["infra", "japon"]);
 
         // Réseaux qui se chevauchent : refus, sans toucher aux tunnels actifs.
-        let err = m.connect("lab", &config("10.9.0.2/32", "10.0.0.0/8")).unwrap_err();
+        let err = m.connect("lab", &config("10.9.0.2/32", "10.0.0.0/8"), None).unwrap_err();
         assert!(err.contains("« infra »"), "{err}");
         assert_eq!(names(&m.status()), ["infra", "japon"]);
         assert!(m.status().last_error.is_some());
 
         // Reconnexion d'un tunnel actif (même nom, casse comprise) : remplacé, pas refusé.
-        let st = m.connect("INFRA", &infra).unwrap();
+        let st = m.connect("INFRA", &infra, None).unwrap();
         assert_eq!(names(&st), ["japon", "INFRA"]);
         assert!(st.last_error.is_none());
 
@@ -280,21 +333,47 @@ mod tests {
     #[test]
     fn failed_connection_keeps_other_tunnels() {
         let m = Manager::new(Fake::default());
-        m.connect("usa", &config("10.2.0.2/32", "0.0.0.0/0")).unwrap();
-        assert!(m.connect("panne", &config("10.8.0.2/32", "10.8.0.0/24")).is_err());
+        m.connect("usa", &config("10.2.0.2/32", "0.0.0.0/0"), None).unwrap();
+        assert!(m.connect("panne", &config("10.8.0.2/32", "10.8.0.0/24"), None).is_err());
         let st = m.status();
         assert_eq!(names(&st), ["usa"]);
         assert!(st.last_error.unwrap().contains("échec simulé"));
     }
 
     #[test]
+    fn interface_is_reported_and_validated() {
+        let m = Manager::new(Fake::default());
+        let st = m.connect("usa", &config("10.2.0.2/32", "0.0.0.0/0"), Some("Wi-Fi")).unwrap();
+        assert_eq!(st.tunnel("usa").unwrap().interface.as_deref(), Some("Wi-Fi"));
+        assert!(m.connect("infra", &config("10.8.0.2/32", "10.8.0.0/24"), Some("-x")).is_err());
+    }
+
+    #[test]
+    fn shared_endpoint_needs_same_interface() {
+        let active = |name: &str, via: Option<&str>| Active {
+            name: name.into(),
+            cfg: WgConfig::parse(&config("10.2.0.2/32", "0.0.0.0/0")).unwrap(),
+            interface: via.map(str::to_string),
+            since: SystemTime::now(),
+            tunnel: "198.51.100.1".parse::<IpAddr>().unwrap(),
+        };
+        let ip: IpAddr = "198.51.100.1".parse().unwrap();
+        let ips = |t: &IpAddr| vec![*t];
+        let others = [active("usa", Some("Wi-Fi"))];
+        assert!(check_shared_endpoints(&[ip], Some("Wi-Fi"), &others, ips).is_ok());
+        let err = check_shared_endpoints(&[ip], None, &others, ips).unwrap_err().to_string();
+        assert!(err.contains("« usa »") && err.contains("Wi-Fi"), "{err}");
+        assert!(check_shared_endpoints(&["203.0.113.1".parse().unwrap()], None, &others, ips).is_ok());
+    }
+
+    #[test]
     fn active_tunnels_are_limited() {
         let m = Manager::new(Fake::default());
         for i in 0..MAX_ACTIVE_TUNNELS {
-            m.connect(&format!("t{i}"), &config(&format!("10.{i}.0.2/32"), &format!("10.{i}.0.0/24")))
+            m.connect(&format!("t{i}"), &config(&format!("10.{i}.0.2/32"), &format!("10.{i}.0.0/24")), None)
                 .unwrap();
         }
-        let err = m.connect("trop", &config("10.99.0.2/32", "10.99.0.0/24")).unwrap_err();
+        let err = m.connect("trop", &config("10.99.0.2/32", "10.99.0.0/24"), None).unwrap_err();
         assert!(err.contains("au plus"), "{err}");
     }
 }

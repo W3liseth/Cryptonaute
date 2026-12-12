@@ -47,6 +47,8 @@
 - **Plusieurs tunnels simultanés** : un tunnel complet (ex. une sortie aux États-Unis)
   et des tunnels partiels (ex. votre infrastructure) peuvent être actifs ensemble ; les
   réseaux des tunnels partiels restent prioritaires (voir [Tunnels simultanés](#tunnels-simultanés)).
+- **Choix de l'interface réseau** par tunnel : toutes les interfaces (le système choisit)
+  ou une interface précise, Ethernet ou Wi-Fi par exemple (voir [Interface réseau d'un tunnel](#interface-réseau-dun-tunnel)).
 - **Tunnel complet ou partiel**, DNS du tunnel, MTU, clé pré-partagée, keepalive.
 - **Configurations protégées** dans le profil de l'utilisateur (voir [Sécurité](#sécurité)).
 
@@ -157,6 +159,24 @@ systemd-resolved, les domaines de recherche (`DNS = 10.8.0.1, infra.lan`) d'un t
 partiel sont résolus par ses propres serveurs. Sous Windows, le DNS du tunnel complet
 est prioritaire ; sous macOS, où le DNS est global, c'est celui du tunnel complet, ou à
 défaut celui du dernier tunnel activé.
+
+### Interface réseau d'un tunnel
+
+Dans la carte *Interface* d'un tunnel, la liste **Réseau** choisit l'interface par
+laquelle le tunnel joint ses serveurs :
+
+- **Toutes les interfaces** (par défaut) : le système choisit, comme avant, et change
+  d'interface si celle-ci se déconnecte ;
+- **une interface précise** (Ethernet, Wi-Fi, autre VPN…) : le service pose une route
+  d'hôte vers chaque serveur du tunnel par cette interface (sa passerelle, ou
+  directement si le serveur est sur son réseau), pour un tunnel complet comme partiel.
+
+Le choix est propre à chaque utilisateur et à chaque tunnel (il suit un renommage), et
+s'applique à la connexion suivante. La liste ne propose que les interfaces actives qui
+ont une route par défaut ; une interface choisie mais absente reste affichée comme
+« indisponible ». Si elle ne permet pas de joindre le serveur, la connexion échoue avec
+un message explicite plutôt que de passer par une autre interface. Un même serveur ne
+peut pas être joint par deux interfaces différentes par deux tunnels actifs.
 
 Les directives `PreUp`, `PostUp`, `PreDown`, `PostDown`, `Table`, `FwMark` et `SaveConfig`
 sont ignorées (et signalées à l'import) ; voir [Sécurité](#sécurité).
@@ -310,23 +330,94 @@ la version.
 
 ## Développement
 
+### Lancer l'application
+
+**Mode démo** : le plus simple pour travailler sur l'interface. Sans service ni droits
+administrateur, avec des tunnels et un trafic simulés (voir plus bas).
+
+```powershell
+$env:CRYPTONAUTE_DEMO = "1"; cargo run -p cryptonaute      # Windows (PowerShell)
+Remove-Item Env:CRYPTONAUTE_DEMO                            # quitter le mode démo dans ce terminal
+```
+
+```bash
+CRYPTONAUTE_DEMO=1 cargo run -p cryptonaute                 # Linux, macOS
+```
+
+**Avec de vrais tunnels** : `cargo run -p cryptonaute` lance l'application de
+développement, qui pilote le service **installé** (Cryptonaute doit l'être). Pour tester
+une modification du service, arrêtez le service installé puis lancez celui de
+développement au premier plan, dans un terminal à part :
+
+```powershell
+# Windows : PowerShell administrateur
+Stop-Service Cryptonaute
+cargo build -p cryptonaute-service
+Copy-Item third_party\wireguard-nt\wireguard.dll target\debug\
+.\target\debug\cryptonaute-service.exe console     # Ctrl+C pour arrêter
+Start-Service Cryptonaute                           # ensuite, pour revenir au service installé
+```
+
+```bash
+# Linux
+sudo systemctl stop cryptonaute
+cargo build -p cryptonaute-service && sudo ./target/debug/cryptonaute-service run
+sudo systemctl start cryptonaute
+
+# macOS
+sudo launchctl bootout system/fr.cryptonaute.service
+cargo build -p cryptonaute-service && sudo ./target/debug/cryptonaute-service run
+sudo launchctl bootstrap system /Library/LaunchDaemons/fr.cryptonaute.service.plist
+```
+
+Puis, dans un autre terminal (sans droits administrateur) : `cargo run -p cryptonaute`.
+
+L'application de développement peut tourner à côté de l'application installée et du
+mode démo (chacun a sa propre instance unique), mais elle partage les tunnels et les options de l'utilisateur. Comme
+toute application, elle ouvre une session auprès du service : si c'est la dernière à se
+fermer, le service déconnecte tous les tunnels.
+
+> Ne fermez pas l'application installée en arrêtant tous les processus `cryptonaute` :
+> elle maintient vos tunnels. Arrêtez l'application de développement par sa fenêtre ou
+> par son PID.
+
+### Tests et vérifications
+
 ```bash
 cargo test --workspace          # parseur, stockage (chiffrement / permissions), interface
 cargo clippy --workspace --all-targets
-CRYPTONAUTE_DEMO=1 cargo run -p cryptonaute     # interface en mode démo
 ```
 
+### Mode démo et captures
+
 Le **mode démo** (versions de développement uniquement) simule le service, les tunnels
-et le trafic : rien ne touche aux vrais tunnels ni au stockage. `CRYPTONAUTE_DEMO=empty`
-démarre sans tunnel. Pour vérifier le rendu sans manipulation, une scène s'ouvre puis
-s'enregistre en image avant de quitter :
+et le trafic : rien ne touche aux vrais tunnels ni au stockage. Il tourne à côté de
+l'application installée et de l'application de développement.
+
+| | Windows (PowerShell) | Linux, macOS |
+|---|---|---|
+| Démo avec deux tunnels | `$env:CRYPTONAUTE_DEMO = "1"; cargo run -p cryptonaute` | `CRYPTONAUTE_DEMO=1 cargo run -p cryptonaute` |
+| Démo sans tunnel (écran d'accueil) | `$env:CRYPTONAUTE_DEMO = "empty"; cargo run -p cryptonaute` | `CRYPTONAUTE_DEMO=empty cargo run -p cryptonaute` |
+
+En PowerShell, la variable reste définie pour tout le terminal :
+`Remove-Item Env:CRYPTONAUTE_DEMO` revient au fonctionnement normal.
+
+Pour vérifier le rendu sans manipulation, une scène s'ouvre puis s'enregistre en image
+avant de quitter :
+
+```powershell
+$env:CRYPTONAUTE_DEMO = "1"; $env:CRYPTONAUTE_SCENE = "connected"; $env:CRYPTONAUTE_SCREENSHOT = "capture.png"
+cargo run -p cryptonaute
+Remove-Item Env:CRYPTONAUTE_DEMO, Env:CRYPTONAUTE_SCENE, Env:CRYPTONAUTE_SCREENSHOT
+```
 
 ```bash
 CRYPTONAUTE_DEMO=1 CRYPTONAUTE_SCENE=connected CRYPTONAUTE_SCREENSHOT=capture.png cargo run -p cryptonaute
 ```
 
-Scènes : `main`, `connected`, `multi` (deux tunnels), `scrolled`, `editor`, `new`,
-`confirm`, `options`, `notes`, `update`, `toasts`, `hide-show`.
+Scènes : `main`, `connected`, `multi` (deux tunnels), `scrolled`, `network` (interface
+réseau imposée), `network-menu` (sa liste ouverte), `editor`, `new`, `confirm`, `options`, `notes`, `update`, `toasts`,
+`hide-show`.
 
 L'interface est rendue en OpenGL (Metal via wgpu sous macOS) ; si OpenGL ne démarre pas,
 l'application se relance d'elle-même avec wgpu (DirectX 12, Vulkan). `CRYPTONAUTE_RENDERER=wgpu`
@@ -356,7 +447,8 @@ cryptonaute/
 │   └── macos/           scripts du .pkg et désinstallation
 ├── scripts/             build.ps1, build-linux.sh, build-macos.sh, icônes
 ├── third_party/         wireguard.dll (WireGuardNT) et sa licence
-└── .github/workflows/   intégration continue
+├── .github/workflows/   intégration continue
+└── CLAUDE.md            règles du projet pour les assistants IA
 ```
 
 ## Limites connues et pistes
@@ -367,6 +459,10 @@ cryptonaute/
 - **Tunnels simultanés** : la route directe vers le serveur d'un tunnel partiel est
   fixée à la connexion ; après un changement de réseau (Wi-Fi → Ethernet), reconnecter
   ce tunnel. Pas de résolution DNS par domaine (NRPT) sous Windows ni macOS.
+- **Interface imposée** : pas de bascule si elle se déconnecte (le tunnel est
+  interrompu), et la passerelle est lue à la connexion : après un changement de réseau
+  sur cette interface, reconnecter le tunnel. Une seule interface à la fois par tunnel
+  (pas d'agrégation).
 - **Poste partagé** : tout utilisateur connecté peut désactiver le tunnel d'un autre.
 - **Paquets non signés** : signature Authenticode (Windows) et signature + notarisation
   Apple (macOS) à mettre en place pour une diffusion publique.

@@ -1,17 +1,20 @@
 //! Configuration IP de l'interface WireGuard via l'API IP Helper :
 //! adresses, routes vers les `AllowedIPs`, MTU, métrique et DNS, ainsi que les
-//! routes qui épinglent les endpoints d'un tunnel partiel sur la passerelle physique.
+//! routes qui épinglent les endpoints d'un tunnel partiel sur la passerelle physique
+//! (ou, pour tout tunnel, sur l'interface réseau choisie par l'utilisateur).
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
 
-use anyhow::bail;
+use anyhow::{anyhow, bail};
 use ipnet::IpNet;
 use cryptonaute_common::config::WgConfig;
+use cryptonaute_common::ipc::NetInterface;
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{ERROR_OBJECT_ALREADY_EXISTS, NO_ERROR, WIN32_ERROR};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    ConvertInterfaceLuidToGuid, CreateIpForwardEntry2, CreateUnicastIpAddressEntry,
+    ConvertInterfaceAliasToLuid, ConvertInterfaceLuidToGuid, CreateIpForwardEntry2, GetIfEntry2,
+    IF_TYPE_SOFTWARE_LOOPBACK, MIB_IF_ROW2, CreateUnicastIpAddressEntry,
     DeleteIpForwardEntry2, FreeMibTable, GetIpForwardTable2, GetIpInterfaceEntry,
     InitializeIpForwardEntry, InitializeIpInterfaceEntry, InitializeUnicastIpAddressEntry,
     SetInterfaceDnsSettings, SetIpInterfaceEntry, DNS_INTERFACE_SETTINGS,
@@ -19,7 +22,7 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
     DNS_SETTING_SEARCHLIST, MIB_IPFORWARD_ROW2, MIB_IPFORWARD_TABLE2, MIB_IPINTERFACE_ROW,
     MIB_UNICASTIPADDRESS_ROW,
 };
-use windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH;
+use windows_sys::Win32::NetworkManagement::Ndis::{IfOperStatusUp, NET_LUID_LH};
 use windows_sys::Win32::Networking::WinSock::{
     IpDadStatePreferred, RouterDiscoveryDisabled, ADDRESS_FAMILY, AF_INET, AF_INET6, IN6_ADDR,
     IN6_ADDR_0, IN_ADDR, IN_ADDR_0, SOCKADDR_INET,
@@ -265,6 +268,12 @@ fn interface_metric(luid_val: u64, family: ADDRESS_FAMILY) -> Option<u32> {
 
 /// Meilleure route par défaut qui ne passe par aucun des adaptateurs `excluded`.
 fn physical_default_route(family: ADDRESS_FAMILY, excluded: &[u64]) -> Option<MIB_IPFORWARD_ROW2> {
+    best_default_route(family, |luid| !excluded.contains(&luid))
+}
+
+/// Meilleure route par défaut (métrique de route + d'interface) parmi les
+/// interfaces connectées retenues par `keep`.
+fn best_default_route(family: ADDRESS_FAMILY, keep: impl Fn(u64) -> bool) -> Option<MIB_IPFORWARD_ROW2> {
     let mut table: *mut MIB_IPFORWARD_TABLE2 = std::ptr::null_mut();
     // SAFETY: table allouée par l'API, parcourue dans ses bornes puis libérée.
     unsafe {
@@ -274,7 +283,7 @@ fn physical_default_route(family: ADDRESS_FAMILY, excluded: &[u64]) -> Option<MI
         let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
         let best = rows
             .iter()
-            .filter(|r| r.DestinationPrefix.PrefixLength == 0 && !excluded.contains(&r.InterfaceLuid.Value))
+            .filter(|r| r.DestinationPrefix.PrefixLength == 0 && keep(r.InterfaceLuid.Value))
             .filter_map(|r| Some((r.Metric.saturating_add(interface_metric(r.InterfaceLuid.Value, family)?), *r)))
             .min_by_key(|(metric, _)| *metric)
             .map(|(_, r)| r);
@@ -317,6 +326,103 @@ pub fn pin_endpoints(endpoints: &[IpAddr], excluded: &[u64]) -> Vec<PinnedRoute>
     pinned
 }
 
+/// Fait passer le trafic vers chaque endpoint par l'interface `via` (LUID), quelle
+/// que soit la route par défaut du système. Contrairement à [`pin_endpoints`],
+/// l'échec est une erreur : le tunnel ne doit pas passer par une autre interface.
+pub fn pin_endpoints_via(endpoints: &[IpAddr], via: u64, alias: &str) -> anyhow::Result<Vec<PinnedRoute>> {
+    let mut pinned = Vec::new();
+    for &ip in endpoints.iter().collect::<BTreeSet<_>>() {
+        let family = family_of(&ip);
+        let Some(gateway) = best_default_route(family, |l| l == via) else {
+            unpin(&pinned);
+            bail!(
+                "l'interface « {alias} » n'est pas connectée ou n'a pas de passerelle {} pour joindre {ip}",
+                if ip.is_ipv4() { "IPv4" } else { "IPv6" }
+            );
+        };
+        // SAFETY: ligne initialisée par l'API puis complétée champ par champ.
+        unsafe {
+            let mut row: MIB_IPFORWARD_ROW2 = std::mem::zeroed();
+            InitializeIpForwardEntry(&mut row);
+            row.InterfaceLuid = gateway.InterfaceLuid;
+            row.NextHop = gateway.NextHop;
+            row.Metric = 0;
+            write_sockaddr(&mut row.DestinationPrefix.Prefix, ip);
+            row.DestinationPrefix.PrefixLength = if ip.is_ipv4() { 32 } else { 128 };
+            match CreateIpForwardEntry2(&row) {
+                NO_ERROR => pinned.push(PinnedRoute { ip, row }),
+                // Route identique déjà présente (posée par l'administrateur) : on la garde.
+                ERROR_OBJECT_ALREADY_EXISTS => {}
+                err => {
+                    unpin(&pinned);
+                    return Err(os_err(&format!("route vers {ip} par « {alias} »"), err));
+                }
+            }
+        }
+    }
+    Ok(pinned)
+}
+
+/// LUID de l'interface réseau dont l'alias (nom affiché par Windows) est `alias`.
+pub fn luid_of_alias(alias: &str) -> anyhow::Result<u64> {
+    let wide: Vec<u16> = alias.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut value = luid(0);
+    // SAFETY: chaîne UTF-16 terminée par un zéro, sortie vers une variable locale.
+    let err = unsafe { ConvertInterfaceAliasToLuid(wide.as_ptr(), &mut value) };
+    if err != NO_ERROR {
+        return Err(anyhow!("interface réseau « {alias} » introuvable"));
+    }
+    // SAFETY: union de 64 bits initialisée par l'API.
+    Ok(unsafe { value.Value })
+}
+
+fn wide_str(buf: &[u16]) -> String {
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..len])
+}
+
+/// Interfaces actives (hors bouclage et adaptateurs `excluded`) qui portent une
+/// route par défaut IPv4 ou IPv6, triées par alias.
+pub fn interfaces(excluded: &[u64]) -> Vec<NetInterface> {
+    let mut luids = BTreeSet::new();
+    for family in [AF_INET, AF_INET6] {
+        let mut table: *mut MIB_IPFORWARD_TABLE2 = std::ptr::null_mut();
+        // SAFETY: table allouée par l'API, parcourue dans ses bornes puis libérée.
+        unsafe {
+            if GetIpForwardTable2(family, &mut table) != NO_ERROR {
+                continue;
+            }
+            let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
+            luids.extend(
+                rows.iter()
+                    .filter(|r| r.DestinationPrefix.PrefixLength == 0)
+                    .map(|r| r.InterfaceLuid.Value)
+                    .filter(|l| !excluded.contains(l)),
+            );
+            FreeMibTable(table as *const _);
+        }
+    }
+    let mut list: Vec<NetInterface> = luids
+        .into_iter()
+        .filter_map(|l| {
+            // SAFETY: ligne initialisée à zéro, LUID renseigné, puis complétée par l'API.
+            let row = unsafe {
+                let mut row: MIB_IF_ROW2 = std::mem::zeroed();
+                row.InterfaceLuid = luid(l);
+                (GetIfEntry2(&mut row) == NO_ERROR).then_some(row)?
+            };
+            (row.Type != IF_TYPE_SOFTWARE_LOOPBACK && row.OperStatus == IfOperStatusUp).then(|| NetInterface {
+                name: wide_str(&row.Alias),
+                description: wide_str(&row.Description),
+            })
+        })
+        .filter(|i| !i.name.is_empty())
+        .collect();
+    list.sort_by_key(|i| i.name.to_lowercase());
+    list.dedup_by(|a, b| a.name == b.name);
+    list
+}
+
 pub fn unpin(routes: &[PinnedRoute]) {
     for route in routes {
         // SAFETY: ligne créée par `pin_endpoints`.
@@ -324,5 +430,20 @@ pub fn unpin(routes: &[PinnedRoute]) {
         if err != NO_ERROR {
             log::warn!("suppression d'une route d'endpoint : {}", std::io::Error::from_raw_os_error(err as i32));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Affiche les interfaces de la machine (`cargo test -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn list_interfaces() {
+        let list = super::interfaces(&[]);
+        for i in &list {
+            let luid = super::luid_of_alias(&i.name).unwrap();
+            println!("{} — {} (LUID {luid:#x})", i.name, i.description);
+        }
+        assert!(!list.is_empty());
     }
 }

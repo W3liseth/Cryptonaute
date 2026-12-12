@@ -533,7 +533,7 @@ impl App {
         ui.add_space(16.0);
         chart::chart_card(self, ui, width, &t.name);
         ui.add_space(16.0);
-        self.details(ui, width, &t);
+        self.details(ui, width, &t, accent);
     }
 
     /// Carte de connexion : bouton, état et informations rapides.
@@ -650,7 +650,8 @@ impl App {
                 } else if full && !others_split.is_empty() {
                     format!("Tout le trafic passe par ce tunnel, sauf les réseaux de {}", super::app::quote_list(&others_split))
                 } else {
-                    format!("Trafic chiffré via {}", st.and_then(|s| s.endpoint).unwrap_or_else(|| "le serveur".into()))
+                    let via = st.as_ref().and_then(|s| s.interface.as_ref()).map(|i| format!(", par « {i} »")).unwrap_or_default();
+                    format!("Trafic chiffré via {}{via}", st.and_then(|s| s.endpoint).unwrap_or_else(|| "le serveur".into()))
                 };
                 ("Connecté".into(), sub, false)
             }
@@ -740,12 +741,13 @@ impl App {
     }
 
     /// Cartes « Interface » et « Pairs ».
-    fn details(&mut self, ui: &mut Ui, width: f32, t: &crate::backend::TunnelEntry) {
+    fn details(&mut self, ui: &mut Ui, width: f32, t: &crate::backend::TunnelEntry, accent: Accent) {
         let Some(s) = t.summary.clone() else { return };
         let narrow = ui.ctx().content_rect().width() < 1080.0;
         let col = if narrow { width } else { (width - 16.0) / 2.0 };
         let start = ui.cursor().min;
-        let mut copied: Option<String> = None;
+        let mut out = ListOut::default();
+        let mut network = Some(self.network_row(t));
 
         let mut interface = |ui: &mut Ui| {
             card_title(ui, "Interface");
@@ -758,7 +760,10 @@ impl App {
             if let Some(p) = s.listen_port {
                 rows.push(("Port d’écoute", Row::Tags(vec![p.to_string()])));
             }
-            definition_list(ui, &rows, &mut copied);
+            if let Some(row) = network.take() {
+                rows.push(("Réseau", row));
+            }
+            definition_list(ui, &rows, &mut out, accent);
         };
         let left = Rect::from_min_size(start, Vec2::new(col, 10_000.0));
         let mut lui = ui.new_child(UiBuilder::new().max_rect(left));
@@ -784,14 +789,63 @@ impl App {
                 if p.has_preshared_key {
                     rows.push(("Clé pré-partagée", Row::Tags(vec!["activée".into()])));
                 }
-                definition_list(ui, &rows, &mut copied);
+                definition_list(ui, &rows, &mut out, accent);
             }
         });
         let bottom = lrect.bottom().max(rrect.bottom());
         ui.allocate_rect(Rect::from_min_max(start, Pos2::new(start.x + width, bottom)), Sense::hover());
-        if let Some(text) = copied {
+        if let Some(text) = out.copied {
             ui.ctx().copy_text(text);
             self.toast_for("Copié dans le presse-papiers", super::app::ToastKind::Success, 1.8);
+        }
+        if out.opened {
+            self.refresh_interfaces();
+        }
+        if let Some(choice) = out.picked {
+            if choice != t.interface {
+                self.set_tunnel_interface(&t.name, choice);
+            }
+        }
+    }
+
+    /// Sélecteur de l'interface réseau par laquelle le tunnel joint ses serveurs.
+    fn network_row(&self, t: &crate::backend::TunnelEntry) -> Row {
+        const AUTO: &str = "Toutes les interfaces";
+        let mut options = vec![Choice {
+            value: None,
+            label: AUTO.into(),
+            hint: "Le système choisit, avec bascule".into(),
+        }];
+        if let Some(Ok(list)) = &self.interfaces {
+            options.extend(list.iter().map(|i| Choice {
+                value: Some(i.name.clone()),
+                label: i.name.clone(),
+                hint: i.description.clone(),
+            }));
+        }
+        let selected = match options.iter().position(|o| o.value == t.interface) {
+            Some(i) => i,
+            None => {
+                // Interface déconnectée ou absente : le choix reste affiché.
+                let name = t.interface.clone().unwrap_or_default();
+                options.push(Choice {
+                    label: format!("{name} (indisponible)"),
+                    value: Some(name),
+                    hint: "Introuvable ou sans passerelle pour le moment".into(),
+                });
+                options.len() - 1
+            }
+        };
+        let status = match &self.interfaces {
+            _ if self.loading_interfaces => Some("Recherche des interfaces…".to_string()),
+            Some(Err(e)) => Some(format::capitalize(e)),
+            _ => None,
+        };
+        Row::Select {
+            id: format!("network-{}", t.name),
+            selected,
+            options,
+            status,
         }
     }
 }
@@ -814,13 +868,38 @@ fn card_title(ui: &mut Ui, title: &str) {
     ui.add_space(12.0);
 }
 
+struct Choice {
+    value: Option<String>,
+    label: String,
+    /// Description affichée sous le libellé.
+    hint: String,
+}
+
 enum Row {
     Tags(Vec<String>),
     Copy(String),
+    /// Liste déroulante : `selected` est l'indice du choix actuel, `status` une
+    /// note sous la liste.
+    Select {
+        id: String,
+        selected: usize,
+        options: Vec<Choice>,
+        status: Option<String>,
+    },
+}
+
+/// Actions de l'utilisateur dans une liste de définitions.
+#[derive(Default)]
+struct ListOut {
+    copied: Option<String>,
+    /// Valeur choisie dans une liste déroulante.
+    picked: Option<Option<String>>,
+    /// Une liste déroulante vient d'être ouverte.
+    opened: bool,
 }
 
 /// Liste de définitions (`<dl>`) : libellé à gauche, valeurs à droite.
-fn definition_list(ui: &mut Ui, rows: &[(&str, Row)], copied: &mut Option<String>) {
+fn definition_list(ui: &mut Ui, rows: &[(&str, Row)], out: &mut ListOut, accent: Accent) {
     let label_w = rows
         .iter()
         .map(|(k, _)| ui.painter().layout_job(theme::job(*k, 13.0, Weight::Regular, theme::MUTED)).size().x)
@@ -830,7 +909,9 @@ fn definition_list(ui: &mut Ui, rows: &[(&str, Row)], copied: &mut Option<String
             ui.add_space(10.0);
         }
         ui.horizontal_top(|ui| {
-            let (r, _) = ui.allocate_exact_size(Vec2::new(label_w + 16.0, 20.0), Sense::hover());
+            // Libellé centré sur la hauteur de la liste déroulante.
+            let label_h = if matches!(row, Row::Select { .. }) { 32.0 } else { 20.0 };
+            let (r, _) = ui.allocate_exact_size(Vec2::new(label_w + 16.0, label_h), Sense::hover());
             let g = ui.painter().layout_job(theme::job(*k, 13.0, Weight::Regular, theme::MUTED));
             ui.painter().galley(Pos2::new(r.left(), r.center().y - g.size().y / 2.0), g, theme::MUTED);
             ui.vertical(|ui| {
@@ -856,8 +937,31 @@ fn definition_list(ui: &mut Ui, rows: &[(&str, Row)], copied: &mut Option<String
                             ui.painter().rect_filled(r, cr(6.0), theme::SURFACE_2);
                             ui.painter().galley(r.min + Vec2::new(8.0, 2.0), g, theme::TEXT);
                             if widgets::copy_button(ui).clicked() {
-                                *copied = Some(value.clone());
+                                out.copied = Some(value.clone());
                             }
+                        }
+                        Row::Select { id, selected, options, status } => {
+                            let width = (ui.available_width() - 4.0).clamp(120.0, 280.0);
+                            ui.vertical(|ui| {
+                                let items: Vec<widgets::DropOption> = options
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, o)| widgets::DropOption { label: &o.label, hint: &o.hint, selected: i == *selected })
+                                    .collect();
+                                let text = options.get(*selected).map_or("", |o| o.label.as_str());
+                                let (resp, picked) = widgets::dropdown(ui, Id::new(id.as_str()), text, &items, width, accent);
+                                if resp.clicked() {
+                                    out.opened = true;
+                                }
+                                if let Some(i) = picked {
+                                    out.picked = Some(options[i].value.clone());
+                                }
+                                if let Some(note) = status {
+                                    let mut job = theme::job(note.as_str(), 12.0, Weight::Regular, theme::MUTED);
+                                    job.wrap.max_width = width;
+                                    widgets::text(ui, job);
+                                }
+                            });
                         }
                     }
                 });

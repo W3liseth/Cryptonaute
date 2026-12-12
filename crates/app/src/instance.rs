@@ -5,14 +5,22 @@ use std::io::{BufRead, BufReader, Write};
 
 use interprocess::local_socket::{prelude::*, GenericNamespaced, ListenerOptions, Stream};
 
-/// Nom du socket, propre à l'utilisateur (et distinct en développement).
+/// Nom du socket, propre à l'utilisateur (et distinct en développement et en démo).
 fn socket_name() -> String {
     #[cfg(windows)]
     let user = std::env::var("USERNAME").unwrap_or_default();
     #[cfg(unix)]
     // SAFETY: getuid ne peut pas échouer.
     let user = unsafe { libc::getuid() }.to_string();
-    let suffix = if cfg!(debug_assertions) { "-dev" } else { "" };
+    // Le mode démo a sa propre instance : il peut tourner à côté de l'application
+    // de développement connectée au service.
+    let suffix = if crate::backend::is_demo() {
+        "-demo"
+    } else if cfg!(debug_assertions) {
+        "-dev"
+    } else {
+        ""
+    };
     format!("cryptonaute-ui-{user}{suffix}.sock")
 }
 

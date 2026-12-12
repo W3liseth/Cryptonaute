@@ -137,8 +137,17 @@ async fn dispatch(req: Request, manager: &Arc<TunnelManager>) -> Response {
         Request::Disconnect { name } => {
             tokio::task::spawn_blocking(move || Ok(m.disconnect(name.as_deref()))).await
         }
-        Request::Connect { name, config } => {
-            tokio::task::spawn_blocking(move || m.connect(&name, &config)).await
+        Request::Connect { name, config, interface } => {
+            tokio::task::spawn_blocking(move || m.connect(&name, &config, interface.as_deref())).await
+        }
+        Request::Interfaces => {
+            return match tokio::task::spawn_blocking(move || m.interfaces()).await {
+                Ok(Ok(interfaces)) => Response::Interfaces { interfaces },
+                Ok(Err(message)) => Response::Error { message },
+                Err(e) => Response::Error {
+                    message: format!("erreur interne du service : {e}"),
+                },
+            }
         }
         Request::Attach | Request::Detach => unreachable!("traité par handle_client"),
     };

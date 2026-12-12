@@ -15,7 +15,10 @@ pub const PIPE_NAME: &str = r"\\.\pipe\Cryptonaute\service";
 pub const SOCKET_PATH: &str = "/var/run/cryptonaute/cryptonaute.sock";
 /// Version 2 : plusieurs tunnels peuvent être actifs simultanément.
 /// Version 3 : sessions d'application (`Attach` / `Detach`).
-pub const PROTOCOL_VERSION: u32 = 3;
+/// Version 4 : choix de l'interface réseau d'un tunnel (`Connect::interface`, `Interfaces`).
+pub const PROTOCOL_VERSION: u32 = 4;
+/// Première version du protocole qui comprend `Connect::interface`.
+pub const INTERFACE_PROTOCOL: u32 = 4;
 /// Taille maximale d'un message (une ligne JSON).
 pub const MAX_MESSAGE_LEN: usize = 64 * 1024;
 /// Nombre maximal de tunnels actifs en même temps.
@@ -29,7 +32,15 @@ pub enum Request {
     /// Active le tunnel `name` avec la configuration `config` (format wg-quick),
     /// à côté des tunnels déjà actifs. Un tunnel du même nom est d'abord arrêté,
     /// de même que l'éventuel autre tunnel complet (un seul à la fois).
-    Connect { name: String, config: String },
+    ///
+    /// `interface` : interface réseau par laquelle joindre les serveurs du tunnel
+    /// (nom donné par `Interfaces`) ; absente, le système choisit (toutes les interfaces).
+    Connect {
+        name: String,
+        config: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interface: Option<String>,
+    },
     /// Arrête le tunnel `name`, ou tous les tunnels si `name` est absent.
     Disconnect {
         #[serde(default)]
@@ -43,6 +54,8 @@ pub enum Request {
     Attach,
     /// Ferme la session : l'application est quittée.
     Detach,
+    /// Liste les interfaces réseau utilisables pour joindre les serveurs.
+    Interfaces,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,7 +65,19 @@ pub enum Response {
     Status(ServiceStatus),
     /// Session ouverte (réponse à `Attach`) ou fermée (réponse à `Detach`).
     Session,
+    Interfaces { interfaces: Vec<NetInterface> },
     Error { message: String },
+}
+
+/// Interface réseau physique (ou d'un autre VPN) qui peut porter un tunnel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetInterface {
+    /// Nom système, qui identifie l'interface (« Wi-Fi », `wlan0`, `en0`…).
+    pub name: String,
+    /// Description lisible (modèle de la carte, « Wi-Fi »…), éventuellement vide.
+    #[serde(default)]
+    pub description: String,
 }
 
 /// État de l'ensemble des tunnels gérés par le service.
@@ -91,6 +116,9 @@ pub struct TunnelStatus {
     pub last_handshake: Option<u64>,
     /// Endpoint résolu du premier pair.
     pub endpoint: Option<String>,
+    /// Interface réseau imposée pour joindre les serveurs (absente : automatique).
+    #[serde(default)]
+    pub interface: Option<String>,
 }
 
 /// Sérialise un message en une ligne JSON terminée par `\n`.
@@ -110,5 +138,17 @@ mod tests {
         assert!(matches!(all, Request::Disconnect { name: None }));
         let one: Request = serde_json::from_str(r#"{"cmd":"disconnect","name":"usa"}"#).unwrap();
         assert!(matches!(one, Request::Disconnect { name: Some(n) } if n == "usa"));
+    }
+
+    #[test]
+    fn connect_interface_is_optional() {
+        let auto: Request = serde_json::from_str(r#"{"cmd":"connect","name":"a","config":"x"}"#).unwrap();
+        assert!(matches!(auto, Request::Connect { interface: None, .. }));
+        // Sans interface, la requête reste lisible par un service de version 3.
+        let json = String::from_utf8(encode(&auto)).unwrap();
+        assert!(!json.contains("interface"), "{json}");
+        let wifi: Request =
+            serde_json::from_str(r#"{"cmd":"connect","name":"a","config":"x","interface":"Wi-Fi"}"#).unwrap();
+        assert!(matches!(wifi, Request::Connect { interface: Some(i), .. } if i == "Wi-Fi"));
     }
 }
