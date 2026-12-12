@@ -181,7 +181,7 @@ mod sys {
                 break;
             }
             let chunk = &data[i + 8..i + len];
-            if chunk.starts_with(b"\x89PNG\r\n\x1a\n") && chunk.len() > 24 {
+            if chunk.starts_with(b"\x89PNG\r\n\x1a\n") && chunk.len() >= 24 {
                 let width = u32::from_be_bytes(chunk[16..20].try_into().ok()?);
                 let score = width.abs_diff(256);
                 if best.is_none_or(|(s, _)| score < s) {
