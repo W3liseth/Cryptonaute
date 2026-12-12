@@ -4,6 +4,19 @@ Toutes les évolutions notables de Cryptonaute, de la plus récente à la plus a
 Chaque section `## X.Y.Z` est aussi utilisée comme notes de la release GitHub et
 affichée dans l'application (*Options › Patch notes*).
 
+## 0.6.2 — 2026-12-12
+
+### Nouveautés
+- **Choix de l'interface réseau par tunnel** : dans le détail d'un tunnel, la liste *Réseau* permet de le faire passer par une interface précise (Ethernet, Wi-Fi…) ou de laisser le système choisir parmi toutes les interfaces, avec bascule automatique. Le choix est mémorisé et s'applique à la connexion suivante.
+- L'état d'un tunnel connecté indique l'interface utilisée.
+
+### Améliorations
+- La liste déroulante *Réseau* suit les couleurs et les animations de l'application.
+- Si le service installé est trop ancien pour choisir l'interface, l'application l'indique clairement au lieu d'afficher « requête invalide ».
+
+### Limites connues
+- Deux tunnels qui joignent le même serveur doivent passer par la même interface : la connexion du second est refusée sinon, avec un message explicatif.
+
 ## 0.6.1 — 2026-11-10
 
 ### Corrections
