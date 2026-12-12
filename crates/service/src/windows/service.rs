@@ -88,6 +88,7 @@ pub fn run_console() -> anyhow::Result<()> {
 /// Boucle principale : serveur IPC jusqu'à l'arrêt, puis fermeture propre des tunnels actifs.
 fn run_core(shutdown: impl Future<Output = ()> + Send + 'static) -> anyhow::Result<()> {
     let manager = Arc::new(TunnelManager::new(WireGuardNt::new(logger::exe_dir().join("wireguard.dll"))));
+    manager.spawn_watch();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

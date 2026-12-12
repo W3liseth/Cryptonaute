@@ -42,15 +42,17 @@ pub struct Tunnel {
 }
 
 /// Vrai si une route d'hôte vers `ip` existe déjà dans la table principale
-/// (route de l'administrateur, à ne pas retirer).
+/// (route de l'administrateur, à ne pas retirer). Les routes « blackhole » qui
+/// réservent un serveur à une interface ne comptent pas.
 #[cfg(target_os = "linux")]
 fn host_route_exists(ip: IpAddr) -> bool {
     let (family, prefix) = if ip.is_ipv4() { ("-4", 32) } else { ("-6", 128) };
     std::process::Command::new("ip")
-        .args([family, "route", "show", "table", "main", "exact", &format!("{ip}/{prefix}")])
+        .args(["-j", family, "route", "show", "table", "main", "exact", &format!("{ip}/{prefix}")])
         .output()
-        .map(|o| !o.stdout.is_empty())
-        .unwrap_or(false)
+        .ok()
+        .and_then(|o| serde_json::from_slice::<Vec<serde_json::Value>>(&o.stdout).ok())
+        .is_some_and(|routes| routes.iter().any(|r| r.get("type").is_none_or(|t| t == "unicast")))
 }
 
 /// Sous macOS, la bibliothèque remplace toute route d'hôte existante vers l'endpoint.
@@ -68,6 +70,7 @@ fn remove_endpoint_route(_api: &Api, endpoint: &SocketAddr) {
         .args(["route", "del", &format!("{ip}/{prefix}"), "table", "main"])
         .stderr(std::process::Stdio::null())
         .status();
+    via::unblock(ip);
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -311,6 +314,19 @@ impl Backend for Defguard {
     fn interfaces(&self, active: &[Active<Tunnel>]) -> anyhow::Result<Vec<NetInterface>> {
         let ours: Vec<&str> = active.iter().map(|a| a.tunnel.ifname.as_str()).collect();
         via::interfaces(&ours)
+    }
+
+    fn maintain(&self, active: &mut [Active<Tunnel>]) {
+        let mut seen: Vec<IpAddr> = Vec::new();
+        for a in active.iter() {
+            let Some(dev) = a.interface.as_deref() else { continue };
+            for ip in a.tunnel.pinned.iter().map(SocketAddr::ip) {
+                if !seen.contains(&ip) {
+                    seen.push(ip);
+                    via::ensure_endpoint(ip, dev);
+                }
+            }
+        }
     }
 
     /// Sous macOS, les serveurs DNS sont globaux (`networksetup`) et effacés à la

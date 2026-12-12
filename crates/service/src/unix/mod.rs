@@ -15,6 +15,7 @@ pub use tunnel::TunnelManager;
 /// Exécute le démon au premier plan jusqu'à SIGTERM ou SIGINT, puis ferme les tunnels.
 pub fn run() -> anyhow::Result<()> {
     let manager = Arc::new(TunnelManager::new(tunnel::Defguard));
+    manager.spawn_watch();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -25,6 +26,7 @@ pub fn run() -> anyhow::Result<()> {
     {
         tunnel::remove_stale_interfaces();
         firewall::remove();
+        via::remove_stale_blocks();
     }
     let result = runtime.block_on(async {
         let shutdown = async {

@@ -423,6 +423,54 @@ pub fn interfaces(excluded: &[u64]) -> Vec<NetInterface> {
     list
 }
 
+/// Interface de la route par défaut IPv4 actuelle (tests).
+#[cfg(test)]
+pub fn default_interface() -> Option<u64> {
+    // SAFETY: union de 64 bits renseignée par l'API.
+    best_default_route(AF_INET, |_| true).map(|r| unsafe { r.InterfaceLuid.Value })
+}
+
+/// Adresse d'une passerelle (`None` : famille inconnue).
+fn next_hop(addr: &SOCKADDR_INET) -> Option<IpAddr> {
+    // SAFETY: la famille indique la variante valide de l'union.
+    unsafe {
+        match addr.si_family {
+            AF_INET => Some(IpAddr::from(addr.Ipv4.sin_addr.S_un.S_addr.to_ne_bytes())),
+            AF_INET6 => Some(IpAddr::from(addr.Ipv6.sin6_addr.u.Byte)),
+            _ => None,
+        }
+    }
+}
+
+/// Repose la route d'un endpoint lié à l'interface `via` si elle a disparu (perte
+/// puis retour du Wi-Fi), ou la déplace si la passerelle de l'interface a changé
+/// (autre réseau). Sans passerelle sur l'interface, rien n'est fait : le pare-feu
+/// bloque alors le serveur. Vrai si la ligne de `route` a changé.
+pub fn repin(route: &mut PinnedRoute, via: u64) -> bool {
+    let Some(gateway) = best_default_route(family_of(&route.ip), |l| l == via) else {
+        return false;
+    };
+    let moved = next_hop(&gateway.NextHop) != next_hop(&route.row.NextHop);
+    // SAFETY: lignes de la table de routage, copiées par valeur.
+    unsafe {
+        if moved {
+            let _ = DeleteIpForwardEntry2(&route.row);
+            route.row.NextHop = gateway.NextHop;
+            route.row.InterfaceLuid = gateway.InterfaceLuid;
+        }
+        match CreateIpForwardEntry2(&route.row) {
+            NO_ERROR => log::info!(
+                "route vers {} rétablie{}",
+                route.ip,
+                next_hop(&route.row.NextHop).map(|g| format!(" via {g}")).unwrap_or_default()
+            ),
+            ERROR_OBJECT_ALREADY_EXISTS => {}
+            err => log::debug!("route vers {} : {}", route.ip, std::io::Error::from_raw_os_error(err as i32)),
+        }
+    }
+    moved
+}
+
 pub fn unpin(routes: &[PinnedRoute]) {
     for route in routes {
         // SAFETY: ligne créée par `pin_endpoints`.

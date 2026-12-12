@@ -11,8 +11,8 @@
 //! La création des interfaces est déléguée au [`Backend`] de la plateforme.
 
 use std::net::IpAddr;
-use std::sync::{Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cryptonaute_common::config::{validate_interface_name, validate_tunnel_name, WgConfig};
 use cryptonaute_common::ipc::{NetInterface, ServiceStatus, TunnelStatus, MAX_ACTIVE_TUNNELS};
@@ -63,7 +63,16 @@ pub trait Backend {
 
     /// Appelé après chaque changement de l'ensemble des tunnels actifs.
     fn changed(&self, _active: &[Active<Self::Tunnel>]) {}
+
+    /// Surveillance périodique (toutes les [`WATCH_INTERVAL`]) : les routes des
+    /// tunnels liés à une interface sont reposées quand elle revient (reconnexion
+    /// au Wi-Fi, nouvelle passerelle…). Pendant son absence, leurs serveurs restent
+    /// injoignables par toute autre interface.
+    fn maintain(&self, _active: &mut [Active<Self::Tunnel>]) {}
 }
+
+/// Intervalle de [`Backend::maintain`].
+pub const WATCH_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Refuse qu'un serveur soit joint par deux interfaces différentes : la route
 /// d'hôte vers un endpoint est commune à tous les tunnels qui le joignent.
@@ -244,6 +253,28 @@ impl<B: Backend> Manager<B> {
     fn down(&self, a: Active<B::Tunnel>, remaining: &[Active<B::Tunnel>]) {
         self.backend.down(a.tunnel, &a.cfg, remaining);
         log::info!("tunnel « {} » arrêté", a.name);
+    }
+
+    /// Une passe de surveillance (voir [`Backend::maintain`]).
+    pub fn maintain(&self) {
+        let mut inner = self.lock();
+        if inner.active.iter().any(|a| a.interface.is_some()) {
+            self.backend.maintain(&mut inner.active);
+        }
+    }
+}
+
+impl<B: Backend + Send + Sync + 'static> Manager<B> {
+    /// Lance la surveillance périodique des tunnels, pour toute la durée du service.
+    pub fn spawn_watch(self: &Arc<Self>) {
+        let manager = Arc::downgrade(self);
+        std::thread::spawn(move || loop {
+            std::thread::sleep(WATCH_INTERVAL);
+            match manager.upgrade() {
+                Some(m) => m.maintain(),
+                None => break,
+            }
+        });
     }
 }
 

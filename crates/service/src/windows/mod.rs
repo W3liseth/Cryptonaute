@@ -5,5 +5,6 @@ mod net;
 mod pipe;
 pub mod service;
 pub mod tunnel;
+mod wfp;
 
 pub use tunnel::TunnelManager;

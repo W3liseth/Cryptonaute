@@ -170,6 +170,19 @@ laquelle le tunnel joint ses serveurs :
 - **une interface précise** (Ethernet, Wi-Fi, autre VPN…) : le service pose une route
   d'hôte vers chaque serveur du tunnel par cette interface (sa passerelle, ou
   directement si le serveur est sur son réseau), pour un tunnel complet comme partiel.
+  Le serveur n'est alors **jamais** joint par une autre interface : si celle-ci se
+  déconnecte (perte du Wi-Fi, câble débranché), le tunnel est suspendu au lieu de
+  basculer, puis reprend seul à son retour, y compris sur un autre réseau.
+
+Ce verrou repose sur :
+
+| Système | Blocage des autres interfaces | Retour de l'interface |
+|---|---|---|
+| Windows | filtres du pare-feu Windows (WFP) sur l'adresse du serveur, retirés à la déconnexion ou à l'arrêt du service | route reposée dans les 2 s |
+| Linux | route `blackhole` de métrique maximale vers le serveur, qui prend le relais de la route d'hôte | route reposée dans les 2 s |
+| macOS | route d'hôte remplacée par une route `blackhole` par la surveillance (toutes les 2 s) | route reposée dans les 2 s |
+
+Tout le trafic vers l'adresse du serveur est concerné, pas seulement celui de WireGuard.
 
 Le choix est propre à chaque utilisateur et à chaque tunnel (il suit un renommage), et
 s'applique à la connexion suivante. La liste ne propose que les interfaces actives qui
@@ -467,10 +480,11 @@ cryptonaute/
 - **Tunnels simultanés** : la route directe vers le serveur d'un tunnel partiel est
   fixée à la connexion ; après un changement de réseau (Wi-Fi → Ethernet), reconnecter
   ce tunnel. Pas de résolution DNS par domaine (NRPT) sous Windows ni macOS.
-- **Interface imposée** : pas de bascule si elle se déconnecte (le tunnel est
-  interrompu), et la passerelle est lue à la connexion : après un changement de réseau
-  sur cette interface, reconnecter le tunnel. Une seule interface à la fois par tunnel
-  (pas d'agrégation).
+- **Interface imposée** : pas de bascule si elle se déconnecte (le tunnel est suspendu
+  jusqu'à son retour), et une seule interface à la fois par tunnel (pas d'agrégation).
+  Elle doit être connectée au moment de la connexion. Sous macOS, le blocage est posé
+  par la surveillance : jusqu'à 2 s de trafic peuvent encore emprunter une autre
+  interface juste après la perte de celle choisie.
 - **Poste partagé** : tout utilisateur connecté peut désactiver le tunnel d'un autre.
 - **Paquets non signés** : signature Authenticode (Windows) et signature + notarisation
   Apple (macOS) à mettre en place pour une diffusion publique.

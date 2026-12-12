@@ -13,7 +13,7 @@ use cryptonaute_common::config::{Endpoint, WgConfig};
 use cryptonaute_common::ipc::NetInterface;
 use wireguard_nt::{Adapter, SetInterface, SetPeer, Wireguard};
 
-use super::net;
+use super::{net, wfp};
 use crate::manager::{check_shared_endpoints, Active, Backend, Manager, Stats};
 
 const ADAPTER_POOL: &str = "Cryptonaute";
@@ -32,6 +32,8 @@ pub struct Tunnel {
     /// Routes vers les endpoints posées par Cryptonaute (tunnel partiel, ou
     /// tunnel lié à une interface réseau).
     pinned: Vec<net::PinnedRoute>,
+    /// Interface imposée (LUID), et filtres qui interdisent toute autre interface.
+    via: Option<(u64, wfp::InterfaceLock)>,
 }
 
 /// Résout un endpoint, en privilégiant IPv4 (plus souvent disponible).
@@ -107,8 +109,11 @@ impl Backend for WireGuardNt {
             .collect();
         let missing: Vec<IpAddr> = ips.iter().copied().filter(|ip| !shared.iter().any(|r| r.ip == *ip)).collect();
 
-        // Interface imposée : les endpoints y sont épinglés avant la création de
-        // l'adaptateur, pour que la première poignée de main passe déjà par elle.
+        // Interface imposée : les serveurs sont d'abord interdits sur toute autre
+        // interface (aucune fuite, même si elle tombe plus tard), puis épinglés sur
+        // elle avant la création de l'adaptateur, pour que la première poignée de
+        // main passe déjà par elle.
+        let lock = via.map(|(alias, luid)| wfp::InterfaceLock::new(&ips, luid, alias).map(|l| (luid, l))).transpose()?;
         let bound = match via {
             Some((alias, luid)) => Some(shared.iter().cloned().chain(net::pin_endpoints_via(&missing, luid, alias)?).collect::<Vec<_>>()),
             None => None,
@@ -174,6 +179,7 @@ impl Backend for WireGuardNt {
             luid,
             endpoints,
             pinned,
+            via: lock,
         })
     }
 
@@ -213,5 +219,25 @@ impl Backend for WireGuardNt {
     fn interfaces(&self, active: &[Active<Tunnel>]) -> anyhow::Result<Vec<NetInterface>> {
         let ours: Vec<u64> = active.iter().map(|a| a.tunnel.luid).collect();
         Ok(net::interfaces(&ours))
+    }
+
+    fn maintain(&self, active: &mut [Active<Tunnel>]) {
+        let mut seen: Vec<IpAddr> = Vec::new();
+        for i in 0..active.len() {
+            let Some(via) = active[i].tunnel.via.as_ref().map(|(luid, _)| *luid) else { continue };
+            for j in 0..active[i].tunnel.pinned.len() {
+                let mut route = active[i].tunnel.pinned[j].clone();
+                if seen.contains(&route.ip) {
+                    continue;
+                }
+                seen.push(route.ip);
+                if net::repin(&mut route, via) {
+                    // Route partagée : chaque tunnel doit pouvoir la retirer.
+                    for r in active.iter_mut().flat_map(|a| a.tunnel.pinned.iter_mut()).filter(|r| r.ip == route.ip) {
+                        *r = route.clone();
+                    }
+                }
+            }
+        }
     }
 }

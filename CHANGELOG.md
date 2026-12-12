@@ -4,6 +4,16 @@ Toutes les évolutions notables de Cryptonaute, de la plus récente à la plus a
 Chaque section `## X.Y.Z` est aussi utilisée comme notes de la release GitHub et
 affichée dans l'application (*Options › Patch notes*).
 
+## 0.6.4 — 2026-12-12
+
+### Corrections
+- **Un tunnel lié à une interface n'en utilise plus jamais une autre.** Si l'interface choisie se déconnecte (perte du Wi-Fi, câble débranché), le trafic vers le serveur est bloqué au lieu de basculer sur une autre connexion, comme l'Ethernet.
+- Le tunnel reprend tout seul dans les secondes qui suivent le retour de l'interface, y compris sur un autre réseau : plus besoin de le reconnecter.
+
+### Limites connues
+- Tout le trafic vers l'adresse du serveur passe par l'interface choisie, pas seulement celui du tunnel.
+- Sous macOS, jusqu'à 2 secondes de trafic peuvent encore emprunter une autre interface juste après la perte de celle choisie.
+
 ## 0.6.3 — 2026-12-12
 
 ### Nouveautés
