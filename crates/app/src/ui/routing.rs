@@ -5,7 +5,7 @@
 use eframe::egui::{self, Align, Color32, CursorIcon, Id, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2};
 use eframe::epaint::RectShape;
 
-use super::app::{App, AppEditor, AppPicker, ExitEditor, Modal, Tab, ToastKind};
+use super::app::{App, AppEditor, AppIcon, AppPicker, ExitEditor, Modal, Tab, ToastKind};
 use super::icons::{self, Icon};
 use super::paint::{self, cr, WithOpacity};
 use super::theme::{self, Accent, Weight};
@@ -286,19 +286,25 @@ impl App {
                 let dialog = dialog.add_filter("Applications", &["exe"]);
                 #[cfg(target_os = "macos")]
                 let dialog = dialog.set_directory("/Applications");
-                dialog.pick_file()
+                dialog.pick_files().unwrap_or_default()
             },
-            move |app, file| {
-                let Some(path) = file else { return };
-                let program = path.to_string_lossy().into_owned();
-                let rule = AppRule {
-                    name: launch::display_name(&program),
-                    proxy_flag: launch::is_chromium(&program),
-                    program,
-                    args: String::new(),
-                    exit,
-                };
-                app.add_apps(vec![rule]);
+            move |app, files| {
+                let rules = files
+                    .into_iter()
+                    .map(|path| {
+                        let program = path.to_string_lossy().into_owned();
+                        AppRule {
+                            name: launch::display_name(&program),
+                            proxy_flag: launch::is_chromium(&program),
+                            program,
+                            args: String::new(),
+                            exit: exit.clone(),
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                if !rules.is_empty() {
+                    app.add_apps(rules);
+                }
             },
         );
     }
@@ -306,10 +312,14 @@ impl App {
     /// Fenêtre « Ajouter une application » : applications ouvertes, ou « Parcourir… ».
     pub fn open_app_picker(&mut self, exit: &str) {
         let running = backend::is_demo().then(demo_running_apps);
-        let picker = AppPicker { exit: exit.to_string(), running, filter: String::new() };
+        if let Some(list) = &running {
+            self.request_icons(list.iter().map(|a| a.program.clone()).collect());
+        }
+        let picker = AppPicker { exit: exit.to_string(), running, filter: String::new(), selected: Default::default() };
         self.open_modal(Modal::AddApp(Box::new(picker)));
         if !backend::is_demo() {
             events::spawn(routing::running::list, |app, found| {
+                app.request_icons(found.iter().map(|a| a.program.clone()).collect());
                 for m in app.modals.iter_mut() {
                     if let Modal::AddApp(p) = &mut m.modal {
                         p.running = Some(found.clone());
@@ -319,17 +329,55 @@ impl App {
         }
     }
 
-    /// Ajoute l'application ouverte `chosen` à la sortie `exit`.
-    pub fn add_running_app(&mut self, exit: String, chosen: routing::running::RunningApp) {
+    /// Ajoute les applications ouvertes `chosen` à la sortie `exit`.
+    pub fn add_running_apps(&mut self, exit: String, chosen: Vec<routing::running::RunningApp>) {
         self.close_modal_where(|m| matches!(m, Modal::AddApp(_)));
-        let rule = AppRule {
-            proxy_flag: launch::is_chromium(&chosen.program),
-            name: chosen.name,
-            program: chosen.program,
-            args: String::new(),
-            exit,
-        };
-        self.add_apps(vec![rule]);
+        let rules = chosen
+            .into_iter()
+            .map(|a| AppRule {
+                proxy_flag: launch::is_chromium(&a.program),
+                name: a.name,
+                program: a.program,
+                args: String::new(),
+                exit: exit.clone(),
+            })
+            .collect();
+        self.add_apps(rules);
+    }
+
+    /// Charge en arrière-plan les icônes des programmes qui n'en ont pas encore.
+    pub fn request_icons(&mut self, programs: Vec<String>) {
+        let mut missing: Vec<String> = programs.into_iter().filter(|p| !self.app_icons.contains_key(p)).collect();
+        missing.sort();
+        missing.dedup();
+        if missing.is_empty() {
+            return;
+        }
+        for p in &missing {
+            self.app_icons.insert(p.clone(), None);
+        }
+        events::spawn(
+            move || {
+                missing
+                    .into_iter()
+                    .map(|program| {
+                        let icon = routing::icon::load(&program).map(|icon| {
+                            use std::hash::{Hash, Hasher};
+                            let mut h = std::collections::hash_map::DefaultHasher::new();
+                            program.hash(&mut h);
+                            let ext = if icon.svg { "svg" } else { "png" };
+                            AppIcon { uri: format!("bytes://app-icon/{:016x}.{ext}", h.finish()), bytes: icon.bytes.into() }
+                        });
+                        (program, icon)
+                    })
+                    .collect::<Vec<_>>()
+            },
+            |app, icons| {
+                for (program, icon) in icons {
+                    app.app_icons.insert(program, icon);
+                }
+            },
+        );
     }
 
     /// « Parcourir… » depuis la fenêtre d'ajout.
@@ -679,6 +727,9 @@ impl App {
     // ---------- Zone principale ----------
 
     pub fn routing_view(&mut self, ui: &mut Ui, width: f32, height: f32, accent: Accent) {
+        if self.routing.apps.iter().any(|a| !self.app_icons.contains_key(&a.program)) {
+            self.request_icons(self.routing.apps.iter().map(|a| a.program.clone()).collect());
+        }
         if self.current_exit().is_none() {
             if let Some(first) = self.routing.exits.first().map(|e| e.name.clone()) {
                 self.selected_exit = Some(first);
@@ -846,11 +897,7 @@ impl App {
                 let (r, _) = ui.allocate_exact_size(Vec2::new(row_w, 52.0), Sense::hover());
                 ui.painter().add(RectShape::new(r, cr(12.0), theme::SURFACE, Stroke::new(1.0, theme::BORDER), StrokeKind::Inside));
                 let avatar = Rect::from_min_size(r.min + Vec2::new(10.0, 9.0), Vec2::splat(34.0));
-                let h = format::hue(&rule.program);
-                ui.painter().rect_filled(avatar, cr(10.0), theme::hsl(h, 0.55, 0.45, 0.55));
-                let initial: String = rule.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-                let g = ui.painter().layout_job(theme::job(initial, 14.0, Weight::Bold, Color32::WHITE));
-                ui.painter().galley(avatar.center() - g.size() / 2.0, g, Color32::WHITE);
+                app_avatar(ui, self.app_icons.get(&rule.program).cloned().flatten(), avatar, &rule.name, &rule.program);
                 let buttons_w = 96.0 + 8.0 + 32.0 + 6.0 + 32.0 + 10.0;
                 let text_w = r.width() - 10.0 - 34.0 - 12.0 - buttons_w - 8.0;
                 let mut nj = theme::job(rule.name.clone(), 14.0, Weight::Semibold, theme::TEXT);
@@ -1059,9 +1106,26 @@ impl App {
 }
 
 /// Applications ouvertes simulées (mode démo).
+/// Icône d'une application, ou son initiale sur une pastille colorée.
+pub(super) fn app_avatar(ui: &Ui, icon: Option<AppIcon>, rect: Rect, name: &str, program: &str) {
+    if let Some(icon) = icon {
+        let inner = rect.shrink(1.0);
+        egui::Image::new(egui::ImageSource::Bytes { uri: icon.uri.into(), bytes: egui::load::Bytes::Shared(icon.bytes) })
+            .fit_to_exact_size(inner.size())
+            .paint_at(ui, inner);
+        return;
+    }
+    let h = format::hue(program);
+    ui.painter().rect_filled(rect, cr(10.0), theme::hsl(h, 0.55, 0.45, 0.55));
+    let initial: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+    let g = ui.painter().layout_job(theme::job(initial, 14.0, Weight::Bold, Color32::WHITE));
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, Color32::WHITE);
+}
+
 fn demo_running_apps() -> Vec<routing::running::RunningApp> {
     let app = |name: &str, program: &str| routing::running::RunningApp { name: name.into(), program: program.into() };
     vec![
+        app("Bloc-notes", r"C:\Windows\System32\notepad.exe"),
         app("Brave Browser", r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"),
         app("Discord", r"C:\Users\demo\AppData\Local\Discord\app-1.0.9273\Discord.exe"),
         app("Firefox", r"C:\Program Files\Mozilla Firefox\firefox.exe"),

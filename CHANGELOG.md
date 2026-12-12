@@ -4,6 +4,13 @@ Toutes les évolutions notables de Cryptonaute, de la plus récente à la plus a
 Chaque section `## X.Y.Z` est aussi utilisée comme notes de la release GitHub et
 affichée dans l'application (*Options › Patch notes*).
 
+## 0.7.1 — 2026-12-13
+
+### Améliorations
+- **Les applications s'affichent avec leur icône**, dans les sorties comme dans la liste des applications ouvertes.
+- **Ajout de plusieurs applications à la fois** : cochez-les dans la liste des applications ouvertes, puis *Ajouter*. *Parcourir…* accepte aussi plusieurs programmes.
+- L'extension de navigateur porte l'icône de Cryptonaute, et se met à jour avec l'application : rechargez-la dans le navigateur après une mise à jour.
+
 ## 0.7.0 — 2026-12-12
 
 ### Nouveautés

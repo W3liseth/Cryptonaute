@@ -8,6 +8,7 @@
 
 pub mod dns;
 pub mod extension;
+pub mod icon;
 pub mod launch;
 pub mod net;
 pub mod proxy;

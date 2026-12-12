@@ -226,8 +226,10 @@ quand on la quitte.
 
 **Applications.** Dans une sortie, *Ajouter une application…* liste les applications
 ouvertes (Windows : programmes ayant une fenêtre ; Linux : programmes de la session
-graphique ; macOS : applications `.app` lancées) ; *Parcourir…* choisit un autre
-programme. *Navigateurs détectés* propose chaque profil des navigateurs Chromium installés (Brave,
+graphique ; macOS : applications `.app` lancées) : cochez-en plusieurs pour les ajouter
+ensemble. *Parcourir…* choisit d'autres programmes, plusieurs à la fois si besoin. Les
+listes affichent l'icône de chaque application (Windows : icône de l'exécutable ;
+Linux : icône de son lanceur `.desktop` ; macOS : icône du paquet `.app`). *Navigateurs détectés* propose chaque profil des navigateurs Chromium installés (Brave,
 Chrome, Edge, Vivaldi, Chromium) ainsi que leur navigation privée. *Lancer* démarre
 l'application à travers la sortie :
 

@@ -186,6 +186,13 @@ impl Scene {
                 app.set_tab(super::app::Tab::Applications);
                 app.select_exit("bureau-paris");
                 app.open_app_picker("bureau-paris");
+                // Deux applications cochées, pour montrer la sélection multiple.
+                for m in app.modals.iter_mut() {
+                    if let super::app::Modal::AddApp(p) = &mut m.modal {
+                        p.selected.insert(r"C:\Windows\System32\notepad.exe".into());
+                        p.selected.insert(r"C:\Users\demo\AppData\Roaming\Spotify\Spotify.exe".into());
+                    }
+                }
             }
             "apps-exit" => {
                 app.set_tab(super::app::Tab::Applications);

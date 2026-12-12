@@ -860,7 +860,7 @@ dependencies = [
 
 [[package]]
 name = "cryptonaute"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "base64 0.22.1",
  "cryptonaute-common",
@@ -885,7 +885,7 @@ dependencies = [
 
 [[package]]
 name = "cryptonaute-common"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "base64 0.22.1",
  "ipnet",
@@ -898,7 +898,7 @@ dependencies = [
 
 [[package]]
 name = "cryptonaute-service"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "cryptonaute-common",
@@ -1221,6 +1221,7 @@ dependencies = [
  "ahash",
  "egui",
  "enum-map",
+ "image",
  "itertools",
  "log",
  "mime_guess2",

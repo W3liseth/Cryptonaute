@@ -33,7 +33,7 @@ enum Action {
     InstallUpdate,
     SaveExit,
     SaveApp,
-    AddRunning(usize),
+    AddSelected,
     Browse,
     DeleteExit(String),
 }
@@ -99,11 +99,12 @@ fn apply(app: &mut App, index: usize, action: Action) {
         }
         Action::InstallUpdate => app.install_update(),
         Action::SaveExit => app.save_exit_editor(),
-        Action::AddRunning(i) => {
+        Action::AddSelected => {
             if let Some(Modal::AddApp(p)) = app.modals.get(index).map(|m| &m.modal) {
                 let exit = p.exit.clone();
-                if let Some(chosen) = p.running.as_ref().and_then(|r| r.get(i)).cloned() {
-                    app.add_running_app(exit, chosen);
+                let chosen: Vec<_> = p.running.iter().flatten().filter(|a| p.selected.contains(&a.program)).cloned().collect();
+                if !chosen.is_empty() {
+                    app.add_running_apps(exit, chosen);
                 }
             }
         }
@@ -581,7 +582,7 @@ fn app_picker(app: &App, ui: &mut Ui, p: &mut AppPicker, accent: Accent, max_h: 
     }
     body(ui, max_h - 68.0 - 70.0, |ui| {
         let mut intro = theme::job(
-            format!("Applications ouvertes : choisissez celle que Cryptonaute lancera par la sortie « {} ».", p.exit),
+            format!("Applications ouvertes : cochez celles que Cryptonaute lancera par la sortie « {} ».", p.exit),
             13.0,
             Weight::Regular,
             theme::TEXT_2,
@@ -608,11 +609,8 @@ fn app_picker(app: &App, ui: &mut Ui, p: &mut AppPicker, accent: Accent, max_h: 
             return;
         };
         let q = p.filter.to_lowercase();
-        let shown: Vec<(usize, &crate::routing::running::RunningApp)> = running
-            .iter()
-            .enumerate()
-            .filter(|(_, a)| a.name.to_lowercase().contains(&q) || a.program.to_lowercase().contains(&q))
-            .collect();
+        let shown: Vec<&crate::routing::running::RunningApp> =
+            running.iter().filter(|a| a.name.to_lowercase().contains(&q) || a.program.to_lowercase().contains(&q)).collect();
         if shown.is_empty() {
             note(
                 ui,
@@ -624,21 +622,30 @@ fn app_picker(app: &App, ui: &mut Ui, p: &mut AppPicker, accent: Accent, max_h: 
             );
             return;
         }
-        for (i, a) in shown {
+        for a in shown {
             let added = app.routing.apps.iter().any(|r| r.exit == p.exit && r.program == a.program && r.args.is_empty());
+            let checked = p.selected.contains(&a.program);
             let w = ui.available_width();
             let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 50.0), if added { Sense::hover() } else { Sense::click() });
             let hover = widgets::hover_anim(ui, resp.id, resp.hovered() && !added);
-            let fill = theme::lerp(theme::SURFACE, theme::SURFACE_3, hover);
-            ui.painter().add(RectShape::new(r, cr(12.0), fill, Stroke::new(1.0, theme::BORDER), StrokeKind::Inside));
-            let avatar = Rect::from_min_size(r.min + Vec2::new(10.0, 9.0), Vec2::splat(32.0));
-            let h = super::format::hue(&a.program);
-            ui.painter().rect_filled(avatar, cr(10.0), theme::hsl(h, 0.55, 0.45, 0.55));
-            let initial: String = a.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-            let g = ui.painter().layout_job(theme::job(initial, 14.0, Weight::Bold, Color32::WHITE));
-            ui.painter().galley(avatar.center() - g.size() / 2.0, g, Color32::WHITE);
+            let t = ui.ctx().animate_bool_with_time(resp.id.with("checked"), checked, 0.15);
+            let fill = theme::lerp(theme::lerp(theme::SURFACE, theme::SURFACE_3, hover), theme::fade(accent.a1, 0.16), t);
+            let border = theme::lerp(theme::BORDER, theme::fade(accent.a1, 0.7), t);
+            ui.painter().add(RectShape::new(r, cr(12.0), fill, Stroke::new(1.0, border), StrokeKind::Inside));
+            let boxr = Rect::from_min_size(Pos2::new(r.left() + 14.0, r.center().y - 9.0), Vec2::splat(18.0));
+            if added {
+                icons::paint_centered(ui, Icon::Check, boxr.center(), 14.0, theme::MUTED);
+            } else {
+                let box_border = theme::lerp(theme::lerp(theme::BORDER_STRONG, theme::TEXT_2, hover * 0.4), accent.a1, t);
+                ui.painter().add(RectShape::new(boxr, cr(5.0), theme::lerp(theme::SURFACE, accent.a1, t), Stroke::new(1.0, box_border), StrokeKind::Inside));
+                if t > 0.0 {
+                    icons::paint_centered(ui, Icon::Check, boxr.center(), 13.0, theme::fade(Color32::WHITE, t));
+                }
+            }
+            let avatar = Rect::from_min_size(Pos2::new(boxr.right() + 12.0, r.top() + 9.0), Vec2::splat(32.0));
+            super::routing::app_avatar(ui, app.app_icons.get(&a.program).cloned().flatten(), avatar, &a.name, &a.program);
             let x = avatar.right() + 12.0;
-            let text_w = r.right() - 110.0 - x;
+            let text_w = r.right() - (if added { 110.0 } else { 16.0 }) - x;
             let mut nj = theme::job(a.name.as_str(), 14.0, Weight::Semibold, theme::TEXT);
             nj.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
             let mut pj = LayoutJob::single_section(a.program.clone(), theme::mono(11.0, theme::MUTED));
@@ -648,25 +655,37 @@ fn app_picker(app: &App, ui: &mut Ui, p: &mut AppPicker, accent: Accent, max_h: 
             let top = r.center().y - (ng.size().y + 2.0 + pg.size().y) / 2.0;
             ui.painter().galley(Pos2::new(x, top), ng.clone(), theme::TEXT);
             ui.painter().galley(Pos2::new(x, top + ng.size().y + 2.0), pg, theme::MUTED);
-            let (label, color) = if added { ("Déjà ajoutée", theme::MUTED) } else { ("Ajouter", theme::lerp(theme::TEXT_2, accent.a2, hover)) };
-            let lg = ui.painter().layout_job(theme::job(label, 12.5, Weight::Semibold, color));
-            ui.painter().galley(Pos2::new(r.right() - 16.0 - lg.size().x, r.center().y - lg.size().y / 2.0), lg, color);
-            if !added && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                action = Action::AddRunning(i);
+            if added {
+                let lg = ui.painter().layout_job(theme::job("Déjà ajoutée", 12.5, Weight::Semibold, theme::MUTED));
+                ui.painter().galley(Pos2::new(r.right() - 16.0 - lg.size().x, r.center().y - lg.size().y / 2.0), lg, theme::MUTED);
+            } else if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                if checked {
+                    p.selected.remove(&a.program);
+                } else {
+                    p.selected.insert(a.program.clone());
+                }
             }
             ui.add_space(6.0);
         }
         ui.add_space(6.0);
         note(ui, "Une application déjà ouverte garde ses connexions : fermez-la avant de la lancer depuis Cryptonaute.");
     });
+    let count = p.selected.len();
     footer(ui, |ui| {
-        if Button::new("Parcourir…").icon(Icon::File).kind(Kind::Primary).show(ui, accent).clicked() {
+        let label = if count > 1 { format!("Ajouter ({count})") } else { "Ajouter".to_string() };
+        if Button::new(&label).icon(Icon::Plus).kind(Kind::Primary).enabled(count > 0).show(ui, accent).clicked() {
+            action = Action::AddSelected;
+        }
+        if Button::new("Parcourir…").icon(Icon::File).kind(Kind::Ghost).show(ui, accent).clicked() {
             action = Action::Browse;
         }
         if Button::new("Annuler").kind(Kind::Ghost).show(ui, accent).clicked() {
             action = Action::Close;
         }
     });
+    if count > 0 && ui.input(|i| i.key_pressed(egui::Key::Enter)) && matches!(action, Action::None) {
+        action = Action::AddSelected;
+    }
     action
 }
 

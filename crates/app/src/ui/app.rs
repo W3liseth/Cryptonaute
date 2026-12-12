@@ -127,6 +127,15 @@ pub struct AppPicker {
     /// Applications ouvertes (`None` : recherche en cours).
     pub running: Option<Vec<routing::running::RunningApp>>,
     pub filter: String,
+    /// Programmes cochés, à ajouter ensemble.
+    pub selected: std::collections::BTreeSet<String>,
+}
+
+/// Icône d'une application, chargée en arrière-plan.
+#[derive(Clone)]
+pub struct AppIcon {
+    pub uri: String,
+    pub bytes: std::sync::Arc<[u8]>,
 }
 
 pub enum Modal {
@@ -211,6 +220,8 @@ pub struct App {
     pub selected_exit: Option<String>,
     /// Navigateurs Chromium installés (`None` : pas encore recherchés).
     pub browsers: Option<Vec<routing::launch::Browser>>,
+    /// Icônes des applications par programme (`None` : en cours de chargement ou introuvable).
+    pub app_icons: std::collections::HashMap<String, Option<AppIcon>>,
 }
 
 pub type UpdateInfoView = updater::UpdateInfo;
@@ -254,6 +265,7 @@ impl App {
             router: Router::new(backend::is_demo()),
             selected_exit: None,
             browsers: None,
+            app_icons: Default::default(),
         };
         app.routing = app.backend.routing();
         // L'extension déjà installée suit la version de l'application (icônes comprises) :

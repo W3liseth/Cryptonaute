@@ -14,7 +14,7 @@ base64.workspace = true
 # Interface native (egui). Rendu OpenGL (glow), le plus économe en mémoire ;
 # wgpu (DirectX 12, Metal, Vulkan) sous macOS et en repli.
 eframe = { version = "0.36", default-features = false, features = ["glow", "wgpu", "accesskit", "default_fonts", "wayland", "x11"] }
-egui_extras = { version = "0.36", features = ["svg"] }
+egui_extras = { version = "0.36", features = ["svg", "image"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 # Polices du système (Segoe UI, SF Pro, Cantarell…), comme le faisait la pile CSS.
 fontdb = "0.23"
@@ -36,6 +36,7 @@ raw-window-handle = "0.6"
 workspace = true
 features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
