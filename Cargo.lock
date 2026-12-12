@@ -860,7 +860,7 @@ dependencies = [
 
 [[package]]
 name = "cryptonaute"
-version = "0.6.5"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "cryptonaute-common",
@@ -876,6 +876,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "socket2",
  "tray-icon",
  "ureq",
  "windows-sys 0.59.0",
@@ -884,7 +885,7 @@ dependencies = [
 
 [[package]]
 name = "cryptonaute-common"
-version = "0.6.5"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "ipnet",
@@ -897,7 +898,7 @@ dependencies = [
 
 [[package]]
 name = "cryptonaute-service"
-version = "0.6.5"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "cryptonaute-common",

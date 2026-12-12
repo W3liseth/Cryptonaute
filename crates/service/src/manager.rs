@@ -8,6 +8,11 @@
 //! - deux tunnels ne peuvent pas router des réseaux qui se chevauchent, ni
 //!   partager une adresse : le résultat serait ambigu.
 //!
+//! Un tunnel « réservé aux applications » ne pose aucune route système : seules
+//! les connexions des applications routées par Cryptonaute, liées à son interface,
+//! l'empruntent. Il n'entre donc en conflit avec aucun réseau (seulement avec une
+//! adresse identique) et ne compte pas comme tunnel complet.
+//!
 //! La création des interfaces est déléguée au [`Backend`] de la plateforme.
 
 use std::net::IpAddr;
@@ -32,8 +37,17 @@ pub struct Active<T> {
     pub cfg: WgConfig,
     /// Interface réseau imposée pour joindre les serveurs (`None` : automatique).
     pub interface: Option<String>,
+    /// Réservé aux applications liées : aucune route système, ni DNS.
+    pub apps_only: bool,
     pub since: SystemTime,
     pub tunnel: T,
+}
+
+impl<T> Active<T> {
+    /// Vrai si le tunnel reçoit tout le trafic du système (route par défaut).
+    pub fn routes_all(&self) -> bool {
+        self.cfg.is_full_tunnel() && !self.apps_only
+    }
 }
 
 /// Création et suppression des interfaces WireGuard d'une plateforme.
@@ -42,13 +56,16 @@ pub trait Backend {
 
     /// Crée et configure l'interface du tunnel `name`, à côté des tunnels `others`
     /// déjà actifs. Si `via` est donnée, les serveurs du tunnel sont joints par
-    /// cette interface réseau uniquement. En cas d'échec, plus rien ne doit
-    /// subsister de l'interface.
+    /// cette interface réseau uniquement. Avec `apps_only`, aucune route système
+    /// ni DNS n'est posé : seule une route par défaut réservée aux connexions liées
+    /// à l'interface du tunnel (voir [`Backend::device`]). En cas d'échec, plus rien
+    /// ne doit subsister de l'interface.
     fn up(
         &self,
         name: &str,
         cfg: &WgConfig,
         via: Option<&str>,
+        apps_only: bool,
         others: &[Active<Self::Tunnel>],
     ) -> anyhow::Result<Self::Tunnel>;
 
@@ -57,6 +74,12 @@ pub trait Backend {
     fn down(&self, tunnel: Self::Tunnel, cfg: &WgConfig, remaining: &[Active<Self::Tunnel>]);
 
     fn stats(&self, tunnel: &Self::Tunnel) -> Stats;
+
+    /// Nom système de l'interface du tunnel, auquel les applications routées lient
+    /// leurs connexions.
+    fn device(&self, _tunnel: &Self::Tunnel) -> Option<String> {
+        None
+    }
 
     /// Interfaces réseau par lesquelles un tunnel peut joindre ses serveurs.
     fn interfaces(&self, active: &[Active<Self::Tunnel>]) -> anyhow::Result<Vec<NetInterface>>;
@@ -137,13 +160,15 @@ impl<B: Backend> Manager<B> {
                     let stats = self.backend.stats(&a.tunnel);
                     TunnelStatus {
                         name: a.name.clone(),
-                        full_tunnel: a.cfg.is_full_tunnel(),
+                        full_tunnel: a.routes_all(),
                         connected_since: unix_secs(a.since),
                         rx_bytes: stats.rx_bytes,
                         tx_bytes: stats.tx_bytes,
                         last_handshake: stats.last_handshake,
                         endpoint: stats.endpoint,
                         interface: a.interface.clone(),
+                        apps_only: a.apps_only,
+                        device: self.backend.device(&a.tunnel),
                     }
                 })
                 .collect(),
@@ -156,26 +181,31 @@ impl<B: Backend> Manager<B> {
         self.backend.interfaces(&inner.active).map_err(|e| format!("{e:#}"))
     }
 
-    pub fn connect(&self, name: &str, config_text: &str, via: Option<&str>) -> Result<ServiceStatus, String> {
+    pub fn connect(&self, name: &str, config_text: &str, via: Option<&str>, apps_only: bool) -> Result<ServiceStatus, String> {
         validate_tunnel_name(name)?;
         if let Some(i) = via {
             validate_interface_name(i)?;
         }
         // Le service revalide toujours la configuration : le client n'est pas digne de confiance.
         let cfg = WgConfig::parse(config_text).map_err(|e| e.to_string())?;
-        let full = cfg.is_full_tunnel();
+        let full = cfg.is_full_tunnel() && !apps_only;
 
         let mut inner = self.lock();
         // Tunnels remplacés : celui du même nom (reconnexion) et, pour un tunnel
         // complet, l'éventuel autre tunnel complet.
         let replaced = |a: &Active<B::Tunnel>| {
-            a.name.eq_ignore_ascii_case(name) || (full && a.cfg.is_full_tunnel())
+            a.name.eq_ignore_ascii_case(name) || (full && a.routes_all())
         };
         let kept: Vec<&Active<B::Tunnel>> = inner.active.iter().filter(|a| !replaced(a)).collect();
         let refusal = kept
             .iter()
             .find_map(|a| {
-                cfg.conflict_with(&a.cfg).map(|why| {
+                let conflict = if apps_only || a.apps_only {
+                    cfg.address_conflict_with(&a.cfg)
+                } else {
+                    cfg.conflict_with(&a.cfg)
+                };
+                conflict.map(|why| {
                     format!("« {name} » ne peut pas être actif en même temps que « {} » : {why}", a.name)
                 })
             })
@@ -202,11 +232,11 @@ impl<B: Backend> Manager<B> {
         }
         inner.last_error = None;
 
-        match self.backend.up(name, &cfg, via, &inner.active) {
+        match self.backend.up(name, &cfg, via, apps_only, &inner.active) {
             Ok(tunnel) => {
                 log::info!(
                     "tunnel « {name} » actif ({}, {}, {} tunnel(s) actif(s))",
-                    if full { "complet" } else { "partiel" },
+                    if apps_only { "réservé aux applications" } else if full { "complet" } else { "partiel" },
                     via.map_or("interface automatique".to_string(), |i| format!("via « {i} »")),
                     inner.active.len() + 1
                 );
@@ -214,6 +244,7 @@ impl<B: Backend> Manager<B> {
                     name: name.to_string(),
                     cfg,
                     interface: via.map(str::to_string),
+                    apps_only,
                     since: SystemTime::now(),
                     tunnel,
                 });
@@ -293,7 +324,14 @@ mod tests {
     impl Backend for Fake {
         type Tunnel = String;
 
-        fn up(&self, name: &str, _cfg: &WgConfig, _via: Option<&str>, _others: &[Active<String>]) -> anyhow::Result<String> {
+        fn up(
+            &self,
+            name: &str,
+            _cfg: &WgConfig,
+            _via: Option<&str>,
+            _apps_only: bool,
+            _others: &[Active<String>],
+        ) -> anyhow::Result<String> {
             if name == "panne" {
                 anyhow::bail!("échec simulé");
             }
@@ -332,24 +370,24 @@ mod tests {
         let usa = config("10.2.0.2/32", "0.0.0.0/0, ::/0");
         let infra = config("10.8.0.2/32", "10.8.0.0/24");
 
-        m.connect("usa", &usa, None).unwrap();
-        let st = m.connect("infra", &infra, None).unwrap();
+        m.connect("usa", &usa, None, false).unwrap();
+        let st = m.connect("infra", &infra, None, false).unwrap();
         assert_eq!(names(&st), ["usa", "infra"]);
         assert!(st.tunnel("usa").unwrap().full_tunnel);
         assert!(!st.tunnel("infra").unwrap().full_tunnel);
 
         // Un second tunnel complet remplace le premier, le partiel reste actif.
-        let st = m.connect("japon", &config("10.3.0.2/32", "0.0.0.0/0"), None).unwrap();
+        let st = m.connect("japon", &config("10.3.0.2/32", "0.0.0.0/0"), None, false).unwrap();
         assert_eq!(names(&st), ["infra", "japon"]);
 
         // Réseaux qui se chevauchent : refus, sans toucher aux tunnels actifs.
-        let err = m.connect("lab", &config("10.9.0.2/32", "10.0.0.0/8"), None).unwrap_err();
+        let err = m.connect("lab", &config("10.9.0.2/32", "10.0.0.0/8"), None, false).unwrap_err();
         assert!(err.contains("« infra »"), "{err}");
         assert_eq!(names(&m.status()), ["infra", "japon"]);
         assert!(m.status().last_error.is_some());
 
         // Reconnexion d'un tunnel actif (même nom, casse comprise) : remplacé, pas refusé.
-        let st = m.connect("INFRA", &infra, None).unwrap();
+        let st = m.connect("INFRA", &infra, None, false).unwrap();
         assert_eq!(names(&st), ["japon", "INFRA"]);
         assert!(st.last_error.is_none());
 
@@ -364,8 +402,8 @@ mod tests {
     #[test]
     fn failed_connection_keeps_other_tunnels() {
         let m = Manager::new(Fake::default());
-        m.connect("usa", &config("10.2.0.2/32", "0.0.0.0/0"), None).unwrap();
-        assert!(m.connect("panne", &config("10.8.0.2/32", "10.8.0.0/24"), None).is_err());
+        m.connect("usa", &config("10.2.0.2/32", "0.0.0.0/0"), None, false).unwrap();
+        assert!(m.connect("panne", &config("10.8.0.2/32", "10.8.0.0/24"), None, false).is_err());
         let st = m.status();
         assert_eq!(names(&st), ["usa"]);
         assert!(st.last_error.unwrap().contains("échec simulé"));
@@ -374,9 +412,9 @@ mod tests {
     #[test]
     fn interface_is_reported_and_validated() {
         let m = Manager::new(Fake::default());
-        let st = m.connect("usa", &config("10.2.0.2/32", "0.0.0.0/0"), Some("Wi-Fi")).unwrap();
+        let st = m.connect("usa", &config("10.2.0.2/32", "0.0.0.0/0"), Some("Wi-Fi"), false).unwrap();
         assert_eq!(st.tunnel("usa").unwrap().interface.as_deref(), Some("Wi-Fi"));
-        assert!(m.connect("infra", &config("10.8.0.2/32", "10.8.0.0/24"), Some("-x")).is_err());
+        assert!(m.connect("infra", &config("10.8.0.2/32", "10.8.0.0/24"), Some("-x"), false).is_err());
     }
 
     #[test]
@@ -385,6 +423,7 @@ mod tests {
             name: name.into(),
             cfg: WgConfig::parse(&config("10.2.0.2/32", "0.0.0.0/0")).unwrap(),
             interface: via.map(str::to_string),
+            apps_only: false,
             since: SystemTime::now(),
             tunnel: "198.51.100.1".parse::<IpAddr>().unwrap(),
         };
@@ -398,13 +437,39 @@ mod tests {
     }
 
     #[test]
+    fn apps_only_tunnels_route_nothing() {
+        let m = Manager::new(Fake::default());
+        let full = |addr: &str| config(addr, "0.0.0.0/0, ::/0");
+        m.connect("usa", &full("10.2.0.2/32"), None, false).unwrap();
+        // Deux tunnels complets réservés aux applications : ils ne remplacent pas le
+        // tunnel complet du système, ni l'un l'autre.
+        m.connect("france", &full("10.3.0.2/32"), None, true).unwrap();
+        let st = m.connect("japon", &full("10.4.0.2/32"), None, true).unwrap();
+        assert_eq!(names(&st), ["usa", "france", "japon"]);
+        assert!(st.tunnel("usa").unwrap().full_tunnel);
+        let japon = st.tunnel("japon").unwrap();
+        assert!(japon.apps_only && !japon.full_tunnel);
+
+        // Aucun chevauchement de réseaux avec un tunnel partiel…
+        m.connect("lab", &config("10.9.0.2/32", "10.0.0.0/8"), None, false).unwrap();
+        m.connect("infra", &config("10.8.0.2/32", "10.8.0.0/24"), None, true).unwrap();
+        // … mais pas d'adresse commune.
+        let err = m.connect("bis", &full("10.3.0.2/32"), None, true).unwrap_err();
+        assert!(err.contains("« france »") && err.contains("10.3.0.2"), "{err}");
+
+        // Un nouveau tunnel complet du système ne remplace que « usa ».
+        let st = m.connect("canada", &full("10.5.0.2/32"), None, false).unwrap();
+        assert_eq!(names(&st), ["france", "japon", "lab", "infra", "canada"]);
+    }
+
+    #[test]
     fn active_tunnels_are_limited() {
         let m = Manager::new(Fake::default());
         for i in 0..MAX_ACTIVE_TUNNELS {
-            m.connect(&format!("t{i}"), &config(&format!("10.{i}.0.2/32"), &format!("10.{i}.0.0/24")), None)
+            m.connect(&format!("t{i}"), &config(&format!("10.{i}.0.2/32"), &format!("10.{i}.0.0/24")), None, false)
                 .unwrap();
         }
-        let err = m.connect("trop", &config("10.99.0.2/32", "10.99.0.0/24"), None).unwrap_err();
+        let err = m.connect("trop", &config("10.99.0.2/32", "10.99.0.0/24"), None, false).unwrap_err();
         assert!(err.contains("au plus"), "{err}");
     }
 }

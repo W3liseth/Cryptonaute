@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Cryptonaute</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { overflow-x: hidden; }
+  body { margin: 0; width: 320px; font: 13px/1.45 system-ui, sans-serif; background: #0b0d1a; color: #e6e8f2; }
+  main { padding: 16px; }
+  h1 { display: flex; align-items: center; gap: 8px; font-size: 15px; margin: 0 0 4px; }
+  h1 img { width: 22px; height: 22px; }
+  p { margin: 0 0 12px; color: #9aa0b8; }
+  label { display: block; margin: 12px 0 4px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: #8a90a8; }
+  select, input { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 10px; border: 1px solid #2a2f48; background: #15182a; color: inherit; font: inherit; }
+  .etat { margin-top: 12px; padding: 8px 10px; border-radius: 10px; background: #15182a; color: #9aa0b8; }
+  .alerte { background: rgba(245, 158, 11, .12); color: #f5c46a; }
+  details { margin-top: 12px; color: #8a90a8; }
+  summary { cursor: pointer; }
+</style>
+</head>
+<body>
+<main>
+  <h1><img src="icons/icon-32.png" alt="">Cryptonaute</h1>
+  <p>Sortie réseau de ce profil. Les sorties se créent dans Cryptonaute, onglet « Applications ».</p>
+  <label for="normal">Fenêtres normales</label>
+  <select id="normal"></select>
+  <label for="prive">Navigation privée</label>
+  <select id="prive"></select>
+  <div id="etat" class="etat">Recherche des sorties…</div>
+  <details>
+    <summary>Avancé</summary>
+    <label for="annuaire">Port d’une sortie de Cryptonaute</label>
+    <input id="annuaire" type="number" min="1024" max="65535">
+  </details>
+</main>
+<script src="popup.js"></script>
+</body>
+</html>

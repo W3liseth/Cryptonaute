@@ -12,6 +12,7 @@ mod client;
 mod events;
 mod instance;
 mod paths;
+mod routing;
 mod session;
 mod settings;
 mod store;

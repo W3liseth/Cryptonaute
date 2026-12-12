@@ -21,7 +21,7 @@ use defguard_wireguard_rs::net::IpAddrMask;
 use defguard_wireguard_rs::peer::Peer;
 use defguard_wireguard_rs::{InterfaceConfiguration, Userspace, WGApi, WireguardInterfaceApi};
 
-use super::via;
+use super::{apps, via};
 use crate::manager::{check_shared_endpoints, Active, Backend, Manager, Stats};
 
 const DEFAULT_MTU: u32 = 1420;
@@ -39,6 +39,10 @@ pub struct Tunnel {
     /// Endpoints dont la route d'hôte (posée par `configure_peer_routing`) doit
     /// être retirée avec le dernier tunnel qui l'utilise.
     pinned: Vec<SocketAddr>,
+    /// Tunnel complet du système (règles nftables à retirer).
+    full: bool,
+    /// Réservé aux applications (règle et table propres à retirer).
+    apps_only: bool,
 }
 
 /// Vrai si une route d'hôte vers `ip` existe déjà dans la table principale
@@ -102,7 +106,7 @@ fn resolve(endpoint: &Endpoint) -> anyhow::Result<SocketAddr> {
 }
 
 #[cfg(target_os = "linux")]
-const IFNAME_PREFIX: &str = "cryptonaute";
+pub const IFNAME_PREFIX: &str = "cryptonaute";
 
 /// Nom de l'interface à créer : `cryptonaute0`, `cryptonaute1`… (premier libre).
 #[cfg(target_os = "linux")]
@@ -180,7 +184,14 @@ fn apply_dns(api: &Api, cfg: &WgConfig) -> anyhow::Result<()> {
 impl Backend for Defguard {
     type Tunnel = Tunnel;
 
-    fn up(&self, _name: &str, cfg: &WgConfig, bind_to: Option<&str>, others: &[Active<Tunnel>]) -> anyhow::Result<Tunnel> {
+    fn up(
+        &self,
+        _name: &str,
+        cfg: &WgConfig,
+        bind_to: Option<&str>,
+        apps_only: bool,
+        others: &[Active<Tunnel>],
+    ) -> anyhow::Result<Tunnel> {
         let mut peers = Vec::with_capacity(cfg.peers.len());
         let mut endpoints = Vec::with_capacity(cfg.peers.len());
         for p in &cfg.peers {
@@ -222,7 +233,17 @@ impl Backend for Defguard {
 
         let ifname = interface_name()?;
         let api = create_api(&ifname)?;
-        let full = cfg.is_full_tunnel();
+        let full = cfg.is_full_tunnel() && !apps_only;
+        // Réservé aux applications : la bibliothèque ne pose que les routes d'hôte
+        // vers les endpoints, aucune route vers les `AllowedIPs`.
+        let routed_peers: Vec<Peer> = if apps_only {
+            peers.iter().cloned().map(|mut p| {
+                p.allowed_ips.clear();
+                p
+            }).collect()
+        } else {
+            peers.clone()
+        };
 
         let setup = || -> anyhow::Result<()> {
             // Interface imposée (Linux) : la route d'hôte est aussi posée avant la
@@ -261,8 +282,12 @@ impl Backend for Defguard {
             };
             api.configure_interface(&iface)
                 .context("configuration de l'interface WireGuard refusée")?;
-            api.configure_peer_routing(&peers)
+            api.configure_peer_routing(&routed_peers)
                 .context("configuration des routes impossible")?;
+            if apps_only {
+                let has = |v4: bool| cfg.interface.addresses.iter().any(|a| a.addr().is_ipv4() == v4);
+                apps::add(&ifname, has(true), has(false))?;
+            }
             // La bibliothèque remplace la route d'hôte par une route via la passerelle
             // par défaut : on repose la nôtre après elle.
             if let Some(dev) = bind_to {
@@ -272,21 +297,27 @@ impl Backend for Defguard {
             }
             // Sous macOS, le DNS est global : il est appliqué par `changed`.
             #[cfg(target_os = "linux")]
-            apply_dns(&api, cfg)?;
+            if !apps_only {
+                apply_dns(&api, cfg)?;
+            }
             Ok(())
         };
 
         if let Err(e) = setup() {
-            shutdown(&api, &ifname, &unshared(&pinned, others), full);
+            shutdown(&api, &ifname, &unshared(&pinned, others), full, apps_only);
             return Err(e);
         }
         log::info!("interface {ifname} créée");
-        Ok(Tunnel { ifname, api, endpoints, pinned })
+        Ok(Tunnel { ifname, api, endpoints, pinned, full, apps_only })
     }
 
-    fn down(&self, tunnel: Tunnel, cfg: &WgConfig, remaining: &[Active<Tunnel>]) {
+    fn down(&self, tunnel: Tunnel, _cfg: &WgConfig, remaining: &[Active<Tunnel>]) {
         let unpin = unshared(&tunnel.pinned, remaining);
-        shutdown(&tunnel.api, &tunnel.ifname, &unpin, cfg.is_full_tunnel());
+        shutdown(&tunnel.api, &tunnel.ifname, &unpin, tunnel.full, tunnel.apps_only);
+    }
+
+    fn device(&self, tunnel: &Tunnel) -> Option<String> {
+        Some(tunnel.ifname.clone())
     }
 
     fn stats(&self, tunnel: &Tunnel) -> Stats {
@@ -334,11 +365,11 @@ impl Backend for Defguard {
     /// sinon ceux du dernier tunnel activé qui en définit.
     #[cfg(target_os = "macos")]
     fn changed(&self, active: &[Active<Tunnel>]) {
-        let with_dns = |a: &&Active<Tunnel>| !a.cfg.interface.dns_servers.is_empty();
+        let with_dns = |a: &&Active<Tunnel>| !a.apps_only && !a.cfg.interface.dns_servers.is_empty();
         let source = active
             .iter()
             .filter(with_dns)
-            .find(|a| a.cfg.is_full_tunnel())
+            .find(|a| a.routes_all())
             .or_else(|| active.iter().rev().find(with_dns));
         if let Some(a) = source {
             if let Err(e) = apply_dns(&a.tunnel.api, &a.cfg) {
@@ -350,7 +381,10 @@ impl Backend for Defguard {
 
 /// Retire les routes vers les endpoints `unpin`, les règles du tunnel complet puis
 /// l'interface (qui emporte DNS et routes).
-fn shutdown(api: &Api, ifname: &str, unpin: &[SocketAddr], full: bool) {
+fn shutdown(api: &Api, ifname: &str, unpin: &[SocketAddr], full: bool, apps_only: bool) {
+    if apps_only {
+        apps::remove(ifname);
+    }
     #[cfg(target_os = "linux")]
     if full {
         super::firewall::remove();

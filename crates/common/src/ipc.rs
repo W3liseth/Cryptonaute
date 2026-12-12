@@ -16,9 +16,13 @@ pub const SOCKET_PATH: &str = "/var/run/cryptonaute/cryptonaute.sock";
 /// Version 2 : plusieurs tunnels peuvent être actifs simultanément.
 /// Version 3 : sessions d'application (`Attach` / `Detach`).
 /// Version 4 : choix de l'interface réseau d'un tunnel (`Connect::interface`, `Interfaces`).
-pub const PROTOCOL_VERSION: u32 = 4;
+/// Version 5 : tunnels réservés aux applications (`Connect::apps_only`) et interface
+/// système de chaque tunnel actif (`TunnelStatus::device`).
+pub const PROTOCOL_VERSION: u32 = 5;
 /// Première version du protocole qui comprend `Connect::interface`.
 pub const INTERFACE_PROTOCOL: u32 = 4;
+/// Première version du protocole qui comprend `Connect::apps_only` et `TunnelStatus::device`.
+pub const APPS_ONLY_PROTOCOL: u32 = 5;
 /// Taille maximale d'un message (une ligne JSON).
 pub const MAX_MESSAGE_LEN: usize = 64 * 1024;
 /// Nombre maximal de tunnels actifs en même temps.
@@ -35,11 +39,16 @@ pub enum Request {
     ///
     /// `interface` : interface réseau par laquelle joindre les serveurs du tunnel
     /// (nom donné par `Interfaces`) ; absente, le système choisit (toutes les interfaces).
+    ///
+    /// `apps_only` : le tunnel ne reçoit que le trafic des applications qui lui sont
+    /// explicitement liées (routage par application) : aucune route système ni DNS.
     Connect {
         name: String,
         config: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         interface: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        apps_only: bool,
     },
     /// Arrête le tunnel `name`, ou tous les tunnels si `name` est absent.
     Disconnect {
@@ -119,6 +128,17 @@ pub struct TunnelStatus {
     /// Interface réseau imposée pour joindre les serveurs (absente : automatique).
     #[serde(default)]
     pub interface: Option<String>,
+    /// Tunnel réservé aux applications liées (aucune route système).
+    #[serde(default)]
+    pub apps_only: bool,
+    /// Interface système du tunnel (alias Windows, `cryptonaute0`, `utun4`…), à
+    /// laquelle les applications routées lient leurs connexions.
+    #[serde(default)]
+    pub device: Option<String>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// Sérialise un message en une ligne JSON terminée par `\n`.
@@ -150,5 +170,22 @@ mod tests {
         let wifi: Request =
             serde_json::from_str(r#"{"cmd":"connect","name":"a","config":"x","interface":"Wi-Fi"}"#).unwrap();
         assert!(matches!(wifi, Request::Connect { interface: Some(i), .. } if i == "Wi-Fi"));
+    }
+
+    #[test]
+    fn apps_only_is_optional() {
+        let normal: Request = serde_json::from_str(r#"{"cmd":"connect","name":"a","config":"x"}"#).unwrap();
+        assert!(matches!(normal, Request::Connect { apps_only: false, .. }));
+        // Sans `apps_only`, la requête reste lisible par un service de version 4.
+        let json = String::from_utf8(encode(&normal)).unwrap();
+        assert!(!json.contains("apps_only"), "{json}");
+        let apps: Request = serde_json::from_str(r#"{"cmd":"connect","name":"a","config":"x","apps_only":true}"#).unwrap();
+        assert!(matches!(apps, Request::Connect { apps_only: true, .. }));
+        // Statut d'un ancien service : champs absents.
+        let st: TunnelStatus = serde_json::from_str(
+            r#"{"name":"a","fullTunnel":true,"connectedSince":1,"rxBytes":0,"txBytes":0,"lastHandshake":null,"endpoint":null}"#,
+        )
+        .unwrap();
+        assert!(!st.apps_only && st.device.is_none());
     }
 }

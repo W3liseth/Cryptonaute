@@ -8,7 +8,7 @@ use eframe::egui::{
 };
 use eframe::epaint::RectShape;
 
-use super::app::{App, EditorState, Modal, ModalState, Validation};
+use super::app::{App, AppEditor, AppPicker, EditorState, ExitEditor, Modal, ModalState, Validation};
 use super::changelog::{self, Span};
 use super::highlight;
 use super::icons::{self, Icon};
@@ -31,6 +31,11 @@ enum Action {
     PatchNotes,
     OpenPage,
     InstallUpdate,
+    SaveExit,
+    SaveApp,
+    AddRunning(usize),
+    Browse,
+    DeleteExit(String),
 }
 
 pub fn show_modals(app: &mut App, ctx: &egui::Context, accent: Accent) {
@@ -93,6 +98,23 @@ fn apply(app: &mut App, index: usize, action: Action) {
             }
         }
         Action::InstallUpdate => app.install_update(),
+        Action::SaveExit => app.save_exit_editor(),
+        Action::AddRunning(i) => {
+            if let Some(Modal::AddApp(p)) = app.modals.get(index).map(|m| &m.modal) {
+                let exit = p.exit.clone();
+                if let Some(chosen) = p.running.as_ref().and_then(|r| r.get(i)).cloned() {
+                    app.add_running_app(exit, chosen);
+                }
+            }
+        }
+        Action::Browse => {
+            if let Some(Modal::AddApp(p)) = app.modals.get(index).map(|m| &m.modal) {
+                let exit = p.exit.clone();
+                app.browse_app(exit);
+            }
+        }
+        Action::SaveApp => app.save_app_editor(),
+        Action::DeleteExit(name) => app.confirm_delete_exit(name),
     }
 }
 
@@ -115,7 +137,7 @@ fn show_one(app: &mut App, ctx: &egui::Context, index: usize, m: &mut ModalState
     let screen = ctx.content_rect();
     let preferred: f32 = match &m.modal {
         Modal::Editor(_) => 760.0,
-        Modal::Confirm { .. } => 420.0,
+        Modal::Confirm { .. } | Modal::ConfirmExit { .. } => 420.0,
         _ => 560.0,
     };
     let width = preferred.min(screen.width() - 48.0);
@@ -151,6 +173,10 @@ fn show_one(app: &mut App, ctx: &egui::Context, index: usize, m: &mut ModalState
                 Modal::Options => action = options(app, &mut card, accent),
                 Modal::Notes(releases) => action = notes(&mut card, releases, accent, app.now - m.opened, max_h),
                 Modal::Update => action = update(app, &mut card, accent, max_h),
+                Modal::Exit(ed) => action = exit_editor(app, &mut card, ed, accent, max_h),
+                Modal::AddApp(p) => action = app_picker(app, &mut card, p, accent, max_h),
+                Modal::App(ed) => action = app_editor(&mut card, ed, accent),
+                Modal::ConfirmExit { name } => action = confirm_exit(app, &mut card, name, accent),
             }
             let rect = Rect::from_min_size(min, Vec2::new(width, card.min_rect().height()));
             card.painter().set(bg, Shape::Vec(paint::modal_glass(card.ctx(), rect, 18.0)));
@@ -410,6 +436,337 @@ fn confirm(app: &App, ui: &mut Ui, name: &str, accent: Accent) -> Action {
         }
         if Button::new("Supprimer").kind(Kind::Danger).width(118.0).show(&mut child, accent).clicked() {
             action = Action::Delete(name.to_string());
+        }
+    });
+    ui.add_space(26.0);
+    action
+}
+
+// ---------- Sorties réseau ----------
+
+/// Libellé de champ, puis message d'erreur éventuel sous le champ.
+fn field_label(ui: &mut Ui, label: &str) {
+    widgets::text(ui, theme::caps(label, 12.0, 1.2, theme::MUTED));
+    ui.add_space(6.0);
+}
+
+fn field_error(ui: &mut Ui, error: Option<&str>) {
+    ui.add_space(6.0);
+    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 16.0), Sense::hover());
+    let g = ui.painter().layout_job(theme::job(error.unwrap_or_default(), 12.0, Weight::Regular, theme::ERROR_TEXT));
+    ui.painter().galley(r.min, g, theme::ERROR_TEXT);
+    ui.add_space(8.0);
+}
+
+fn exit_editor(app: &mut App, ui: &mut Ui, ed: &mut ExitEditor, accent: Accent, max_h: f32) -> Action {
+    let mut action = Action::None;
+    let title = if ed.previous.is_some() { "Modifier la sortie" } else { "Nouvelle sortie" };
+    if header(ui, title) {
+        action = Action::Close;
+    }
+    let choices = app.target_choices(ed.target.as_ref());
+    body(ui, max_h - 68.0 - 70.0, |ui| {
+        field_label(ui, "Passe par");
+        if choices.is_empty() {
+            note(ui, if app.loading_interfaces { "Recherche des interfaces…" } else { "Aucun tunnel ni interface disponible." });
+        }
+        for c in &choices {
+            let selected = ed.target.as_ref() == Some(&c.target);
+            let w = ui.available_width();
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 46.0), Sense::click());
+            let hover = widgets::hover_anim(ui, resp.id, resp.hovered());
+            let (fill, border) = if selected {
+                (theme::fade(accent.a1, 0.16), theme::fade(accent.a1, 0.6))
+            } else {
+                (theme::lerp(theme::SURFACE, theme::SURFACE_2, hover), theme::BORDER)
+            };
+            ui.painter().add(RectShape::new(r, cr(12.0), fill, Stroke::new(1.0, border), StrokeKind::Inside));
+            let icon = if matches!(c.target, crate::routing::Target::Interface(_)) { Icon::Network } else { Icon::Globe };
+            icons::paint_centered(ui, icon, Pos2::new(r.left() + 22.0, r.center().y), 16.0, if selected { theme::TEXT } else { theme::MUTED });
+            let x = r.left() + 42.0;
+            let text_w = r.right() - 40.0 - x;
+            let mut lj = theme::job(c.label.as_str(), 13.0, Weight::Semibold, theme::TEXT);
+            lj.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+            let mut hj = theme::job(c.hint.as_str(), 11.5, Weight::Regular, theme::MUTED);
+            hj.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+            let lg = ui.painter().layout_job(lj);
+            let hg = ui.painter().layout_job(hj);
+            let top = r.center().y - (lg.size().y + hg.size().y) / 2.0;
+            ui.painter().galley(Pos2::new(x, top), lg.clone(), theme::TEXT);
+            ui.painter().galley(Pos2::new(x, top + lg.size().y), hg, theme::MUTED);
+            if selected {
+                icons::paint_centered(ui, Icon::Check, Pos2::new(r.right() - 22.0, r.center().y), 16.0, accent.a2);
+            }
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                ed.target = Some(c.target.clone());
+                ed.error = None;
+            }
+            ui.add_space(6.0);
+        }
+        if let Some(t) = &ed.target {
+            let mut job = theme::job("La sortie prendra le nom ", 12.0, Weight::Regular, theme::MUTED);
+            job.append(&format!("« {} »", app.routing.exit_name_for(t, ed.previous.as_deref())), 0.0, theme::format(12.0, Weight::Semibold, theme::TEXT_2));
+            job.append(".", 0.0, theme::format(12.0, Weight::Regular, theme::MUTED));
+            ui.horizontal(|ui| {
+                ui.add_space(4.0);
+                widgets::text(ui, job);
+            });
+        }
+        ui.add_space(14.0);
+
+        field_label(ui, "Port local (SOCKS5 et HTTP)");
+        if widgets::checkbox(ui, &mut ed.manual_port, "Port manuel", accent).changed() {
+            ed.error = None;
+            if !ed.manual_port {
+                ed.port = ed.auto_port.to_string();
+            }
+        }
+        ui.add_space(10.0);
+        if ed.manual_port {
+            let edited = TextField {
+                id: Id::new("exit-port"),
+                text: &mut ed.port,
+                hint: "41080",
+                height: 42.0,
+                radius: 12.0,
+                font_size: 15.0,
+                fill: theme::rgba(0, 0, 0, 0.25),
+                invalid: ed.error.is_some(),
+                icon: None,
+                char_limit: 5,
+            }
+            .show(ui, accent);
+            if edited.changed() {
+                ed.error = None;
+            }
+        } else {
+            let mut job = theme::job("Port libre choisi automatiquement : ", 13.0, Weight::Regular, theme::TEXT_2);
+            job.append(&ed.auto_port.to_string(), 0.0, egui::TextFormat::simple(egui::FontId::monospace(13.0), theme::TEXT));
+            job.append(
+                ". Si un autre programme le prend, Cryptonaute en choisit un autre.",
+                0.0,
+                theme::format(13.0, Weight::Regular, theme::TEXT_2),
+            );
+            job.wrap.max_width = ui.available_width() - 8.0;
+            ui.horizontal(|ui| {
+                ui.add_space(4.0);
+                widgets::text(ui, job);
+            });
+        }
+        field_error(ui, ed.error.as_deref());
+        note(
+            ui,
+            "Les applications de cette sortie ne passent que par l’interface choisie : si elle est indisponible (tunnel déconnecté, câble débranché…), leurs connexions sont refusées. Pour un tunnel, l’option « Applications uniquement » le réserve à ses sorties.",
+        );
+    });
+    footer(ui, |ui| {
+        let label = if ed.previous.is_some() { "Enregistrer" } else { "Créer la sortie" };
+        if Button::new(label).kind(Kind::Primary).show(ui, accent).clicked() {
+            action = Action::SaveExit;
+        }
+        if Button::new("Annuler").kind(Kind::Ghost).show(ui, accent).clicked() {
+            action = Action::Close;
+        }
+    });
+    if ui.input(|i| i.key_pressed(egui::Key::Enter)) && matches!(action, Action::None) {
+        action = Action::SaveExit;
+    }
+    action
+}
+
+fn app_picker(app: &App, ui: &mut Ui, p: &mut AppPicker, accent: Accent, max_h: f32) -> Action {
+    let mut action = Action::None;
+    if header(ui, "Ajouter une application") {
+        action = Action::Close;
+    }
+    body(ui, max_h - 68.0 - 70.0, |ui| {
+        let mut intro = theme::job(
+            format!("Applications ouvertes : choisissez celle que Cryptonaute lancera par la sortie « {} ».", p.exit),
+            13.0,
+            Weight::Regular,
+            theme::TEXT_2,
+        );
+        intro.wrap.max_width = ui.available_width();
+        widgets::text(ui, intro);
+        ui.add_space(12.0);
+        TextField {
+            id: Id::new("app-picker-filter"),
+            text: &mut p.filter,
+            hint: "Rechercher…",
+            height: 38.0,
+            radius: 12.0,
+            font_size: 14.0,
+            fill: theme::rgba(0, 0, 0, 0.25),
+            invalid: false,
+            icon: Some(Icon::Search),
+            char_limit: 64,
+        }
+        .show(ui, accent);
+        ui.add_space(12.0);
+        let Some(running) = &p.running else {
+            note(ui, "Recherche des applications ouvertes…");
+            return;
+        };
+        let q = p.filter.to_lowercase();
+        let shown: Vec<(usize, &crate::routing::running::RunningApp)> = running
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.name.to_lowercase().contains(&q) || a.program.to_lowercase().contains(&q))
+            .collect();
+        if shown.is_empty() {
+            note(
+                ui,
+                if running.is_empty() {
+                    "Aucune application ouverte n’a été trouvée : utilisez « Parcourir… »."
+                } else {
+                    "Aucun résultat."
+                },
+            );
+            return;
+        }
+        for (i, a) in shown {
+            let added = app.routing.apps.iter().any(|r| r.exit == p.exit && r.program == a.program && r.args.is_empty());
+            let w = ui.available_width();
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 50.0), if added { Sense::hover() } else { Sense::click() });
+            let hover = widgets::hover_anim(ui, resp.id, resp.hovered() && !added);
+            let fill = theme::lerp(theme::SURFACE, theme::SURFACE_3, hover);
+            ui.painter().add(RectShape::new(r, cr(12.0), fill, Stroke::new(1.0, theme::BORDER), StrokeKind::Inside));
+            let avatar = Rect::from_min_size(r.min + Vec2::new(10.0, 9.0), Vec2::splat(32.0));
+            let h = super::format::hue(&a.program);
+            ui.painter().rect_filled(avatar, cr(10.0), theme::hsl(h, 0.55, 0.45, 0.55));
+            let initial: String = a.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+            let g = ui.painter().layout_job(theme::job(initial, 14.0, Weight::Bold, Color32::WHITE));
+            ui.painter().galley(avatar.center() - g.size() / 2.0, g, Color32::WHITE);
+            let x = avatar.right() + 12.0;
+            let text_w = r.right() - 110.0 - x;
+            let mut nj = theme::job(a.name.as_str(), 14.0, Weight::Semibold, theme::TEXT);
+            nj.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+            let mut pj = LayoutJob::single_section(a.program.clone(), theme::mono(11.0, theme::MUTED));
+            pj.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+            let ng = ui.painter().layout_job(nj);
+            let pg = ui.painter().layout_job(pj);
+            let top = r.center().y - (ng.size().y + 2.0 + pg.size().y) / 2.0;
+            ui.painter().galley(Pos2::new(x, top), ng.clone(), theme::TEXT);
+            ui.painter().galley(Pos2::new(x, top + ng.size().y + 2.0), pg, theme::MUTED);
+            let (label, color) = if added { ("Déjà ajoutée", theme::MUTED) } else { ("Ajouter", theme::lerp(theme::TEXT_2, accent.a2, hover)) };
+            let lg = ui.painter().layout_job(theme::job(label, 12.5, Weight::Semibold, color));
+            ui.painter().galley(Pos2::new(r.right() - 16.0 - lg.size().x, r.center().y - lg.size().y / 2.0), lg, color);
+            if !added && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                action = Action::AddRunning(i);
+            }
+            ui.add_space(6.0);
+        }
+        ui.add_space(6.0);
+        note(ui, "Une application déjà ouverte garde ses connexions : fermez-la avant de la lancer depuis Cryptonaute.");
+    });
+    footer(ui, |ui| {
+        if Button::new("Parcourir…").icon(Icon::File).kind(Kind::Primary).show(ui, accent).clicked() {
+            action = Action::Browse;
+        }
+        if Button::new("Annuler").kind(Kind::Ghost).show(ui, accent).clicked() {
+            action = Action::Close;
+        }
+    });
+    action
+}
+
+fn app_editor(ui: &mut Ui, ed: &mut AppEditor, accent: Accent) -> Action {
+    let mut action = Action::None;
+    if header(ui, "Modifier l’application") {
+        action = Action::Close;
+    }
+    body(ui, 2000.0, |ui| {
+        field_label(ui, "Nom");
+        TextField {
+            id: Id::new("app-name"),
+            text: &mut ed.name,
+            hint: "ex. Brave — Travail",
+            height: 42.0,
+            radius: 12.0,
+            font_size: 15.0,
+            fill: theme::rgba(0, 0, 0, 0.25),
+            invalid: false,
+            icon: None,
+            char_limit: 64,
+        }
+        .show(ui, accent);
+        ui.add_space(14.0);
+        field_label(ui, "Arguments");
+        TextField {
+            id: Id::new("app-args"),
+            text: &mut ed.args,
+            hint: "ex. --profile-directory=\"Profile 1\"",
+            height: 42.0,
+            radius: 12.0,
+            font_size: 14.0,
+            fill: theme::rgba(0, 0, 0, 0.25),
+            invalid: false,
+            icon: None,
+            char_limit: 512,
+        }
+        .show(ui, accent);
+        field_error(ui, ed.error.as_deref());
+        ui.horizontal(|ui| {
+            widgets::switch(ui, Id::new("app-proxy-flag"), &mut ed.proxy_flag, true, accent);
+            ui.add_space(8.0);
+            widgets::text(ui, theme::job("Option --proxy-server (navigateurs Chromium, applications Electron)", 13.0, Weight::Regular, theme::TEXT));
+        });
+        ui.add_space(10.0);
+        note(
+            ui,
+            "Sans cette option, l’application reçoit les variables HTTP_PROXY, HTTPS_PROXY et ALL_PROXY, que beaucoup d’outils et de bibliothèques respectent, mais pas toutes.",
+        );
+    });
+    footer(ui, |ui| {
+        if Button::new("Enregistrer").kind(Kind::Primary).show(ui, accent).clicked() {
+            action = Action::SaveApp;
+        }
+        if Button::new("Annuler").kind(Kind::Ghost).show(ui, accent).clicked() {
+            action = Action::Close;
+        }
+    });
+    action
+}
+
+fn confirm_exit(app: &App, ui: &mut Ui, name: &str, accent: Accent) -> Action {
+    let mut action = Action::None;
+    let width = ui.available_width();
+    let apps = app.routing.apps.iter().filter(|a| a.exit == name).count();
+    ui.add_space(26.0);
+    ui.vertical_centered(|ui| {
+        let (icon, _) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
+        ui.painter().rect_filled(icon, cr(18.0), theme::rgba(244, 63, 94, 0.14));
+        icons::paint_centered(ui, Icon::Trash, icon.center(), 26.0, theme::ROSE);
+        ui.add_space(14.0);
+        widgets::text(ui, theme::job("Supprimer cette sortie ?", 19.0, Weight::Bold, theme::TEXT));
+        ui.add_space(6.0);
+        let fmt = |w: Weight, c: Color32| {
+            let mut f = theme::format(14.0, w, c);
+            f.line_height = Some(21.0);
+            f
+        };
+        let mut job = LayoutJob::default();
+        job.append("La sortie ", 0.0, fmt(Weight::Regular, theme::TEXT_2));
+        job.append(name, 0.0, fmt(Weight::Bold, theme::TEXT));
+        job.append(" cessera d’écouter", 0.0, fmt(Weight::Regular, theme::TEXT_2));
+        if apps > 0 {
+            let s = if apps > 1 { "s" } else { "" };
+            job.append(&format!(" et ses {apps} application{s} seront retirée{s} de la liste"), 0.0, fmt(Weight::Regular, theme::TEXT_2));
+        }
+        job.append(". Les applications qui l’utilisent encore perdront leurs connexions.", 0.0, fmt(Weight::Regular, theme::TEXT_2));
+        job.wrap.max_width = width - 52.0;
+        job.halign = Align::Center;
+        widgets::text(ui, job);
+        ui.add_space(20.0);
+        let total = 100.0 + 10.0 + 118.0;
+        let (row, _) = ui.allocate_exact_size(Vec2::new(total, 38.0), Sense::hover());
+        let mut child = ui.new_child(UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)));
+        child.spacing_mut().item_spacing.x = 10.0;
+        if Button::new("Annuler").kind(Kind::Ghost).width(100.0).show(&mut child, accent).clicked() {
+            action = Action::Close;
+        }
+        if Button::new("Supprimer").kind(Kind::Danger).width(118.0).show(&mut child, accent).clicked() {
+            action = Action::DeleteExit(name.to_string());
         }
     });
     ui.add_space(26.0);

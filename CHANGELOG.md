@@ -4,6 +4,25 @@ Toutes les évolutions notables de Cryptonaute, de la plus récente à la plus a
 Chaque section `## X.Y.Z` est aussi utilisée comme notes de la release GitHub et
 affichée dans l'application (*Options › Patch notes*).
 
+## 0.7.0 — 2026-12-12
+
+### Nouveautés
+- **Routage par application**, dans le nouvel onglet *Applications* (`Ctrl+2`) : créez des *sorties*, chacune liée à un tunnel ou à une interface réseau (Ethernet, Wi-Fi…), puis lancez-y vos applications. Brave peut ainsi passer par un VPN pendant que le reste de l'ordinateur passe par un autre, ou directement par votre box.
+- **Ajout d'une application en un clic** depuis la liste des applications ouvertes, ou avec *Parcourir…* pour en choisir une autre.
+- **Sorties prêtes sans réglage** : une sortie prend le nom de son tunnel ou de son interface, et un port libre est choisi automatiquement (case *Port manuel* pour le fixer).
+- **Un profil de navigateur par sortie** : les profils des navigateurs Chromium installés (Brave, Chrome, Edge, Vivaldi) et leur navigation privée s'ajoutent en un clic.
+- **Extension de navigateur** : elle choisit la sortie de chaque profil, et séparément celle de la navigation privée, sans relancer le navigateur. Elle bloque aussi les fuites d'adresse par WebRTC.
+- **Tunnel réservé aux applications** : une nouvelle puce dans l'en-tête d'un tunnel le réserve à ses sorties. Il ne modifie alors ni les routes ni le DNS du système, même s'il est configuré pour tout le trafic.
+- Toute application qui accepte un proxy SOCKS5 ou HTTP peut utiliser une sortie : son adresse est affichée et se copie en un clic.
+
+### Sécurité
+- Une sortie ne laisse jamais partir une connexion par une autre interface que la sienne : si son tunnel est déconnecté ou son interface indisponible, les connexions sont refusées. Les noms sont résolus par le DNS du tunnel, à travers lui.
+
+### Limites connues
+- Seul le trafic TCP passe par les sorties. Une application qui ignore le proxy suit le routage du système.
+- Un navigateur déjà ouvert garde sa sortie : fermez-le avant de le lancer depuis Cryptonaute, ou utilisez l'extension.
+- Le tunnel réservé aux applications demande la mise à jour du service, faite par l'installeur.
+
 ## 0.6.5 — 2026-12-12
 
 ### Améliorations

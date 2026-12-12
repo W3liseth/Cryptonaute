@@ -137,8 +137,8 @@ async fn dispatch(req: Request, manager: &Arc<TunnelManager>) -> Response {
         Request::Disconnect { name } => {
             tokio::task::spawn_blocking(move || Ok(m.disconnect(name.as_deref()))).await
         }
-        Request::Connect { name, config, interface } => {
-            tokio::task::spawn_blocking(move || m.connect(&name, &config, interface.as_deref())).await
+        Request::Connect { name, config, interface, apps_only } => {
+            tokio::task::spawn_blocking(move || m.connect(&name, &config, interface.as_deref(), apps_only)).await
         }
         Request::Interfaces => {
             return match tokio::task::spawn_blocking(move || m.interfaces()).await {

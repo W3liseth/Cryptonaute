@@ -13,7 +13,7 @@ use cryptonaute_common::ipc::NetInterface;
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{ERROR_OBJECT_ALREADY_EXISTS, NO_ERROR, WIN32_ERROR};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    ConvertInterfaceAliasToLuid, ConvertInterfaceLuidToGuid, CreateIpForwardEntry2, GetIfEntry2,
+    ConvertInterfaceAliasToLuid, ConvertInterfaceLuidToAlias, ConvertInterfaceLuidToGuid, CreateIpForwardEntry2, GetIfEntry2,
     IF_TYPE_SOFTWARE_LOOPBACK, MIB_IF_ROW2, CreateUnicastIpAddressEntry,
     DeleteIpForwardEntry2, FreeMibTable, GetIpForwardTable2, GetIpInterfaceEntry,
     InitializeIpForwardEntry, InitializeIpInterfaceEntry, InitializeUnicastIpAddressEntry,
@@ -34,6 +34,22 @@ const FULL_TUNNEL_METRIC: u32 = 0;
 /// Métrique d'un tunnel partiel : ses réseaux restent prioritaires (préfixe plus
 /// long), mais le DNS d'un tunnel complet actif passe avant le sien.
 const SPLIT_TUNNEL_METRIC: u32 = 5;
+/// Métrique d'un tunnel réservé aux applications, et de sa route par défaut : elle
+/// n'est jamais préférée par le système tant qu'une autre route par défaut existe,
+/// mais sert aux connexions liées à son interface (`IP_UNICAST_IF`).
+const APPS_ONLY_METRIC: u32 = 9000;
+
+/// Routage d'un tunnel.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Routing {
+    /// Tout le trafic (route par défaut prioritaire).
+    Full,
+    /// Les réseaux de ses `AllowedIPs`.
+    Split,
+    /// Seulement les connexions liées à son interface : route par défaut de
+    /// métrique maximale, ni `AllowedIPs` routées, ni DNS.
+    AppsOnly,
+}
 
 fn os_err(context: &str, code: WIN32_ERROR) -> anyhow::Error {
     anyhow::anyhow!(
@@ -90,13 +106,13 @@ fn add_address(luid_val: u64, net: &IpNet) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn add_route(luid_val: u64, net: &IpNet) -> Result<(), WIN32_ERROR> {
+fn add_route(luid_val: u64, net: &IpNet, metric: u32) -> Result<(), WIN32_ERROR> {
     // SAFETY: structure initialisée par l'API ; passerelle nulle = route « on-link ».
     unsafe {
         let mut row: MIB_IPFORWARD_ROW2 = std::mem::zeroed();
         InitializeIpForwardEntry(&mut row);
         row.InterfaceLuid = luid(luid_val);
-        row.Metric = 0;
+        row.Metric = metric;
         write_sockaddr(&mut row.DestinationPrefix.Prefix, net.network());
         row.DestinationPrefix.PrefixLength = net.prefix_len();
         row.NextHop.si_family = family_of(&net.addr());
@@ -183,10 +199,14 @@ fn set_dns(guid: GUID, ipv6: bool, servers: &[IpAddr], search: Option<&[String]>
     Ok(())
 }
 
-pub fn configure(luid_val: u64, cfg: &WgConfig, full_tunnel: bool) -> anyhow::Result<()> {
+pub fn configure(luid_val: u64, cfg: &WgConfig, routing: Routing) -> anyhow::Result<()> {
     let iface = &cfg.interface;
     let mtu = iface.mtu.map(u32::from).unwrap_or(DEFAULT_MTU);
-    let metric = if full_tunnel { FULL_TUNNEL_METRIC } else { SPLIT_TUNNEL_METRIC };
+    let metric = match routing {
+        Routing::Full => FULL_TUNNEL_METRIC,
+        Routing::Split => SPLIT_TUNNEL_METRIC,
+        Routing::AppsOnly => APPS_ONLY_METRIC,
+    };
     let has_v4 = iface.addresses.iter().any(|a| a.addr().is_ipv4());
     let has_v6 = iface.addresses.iter().any(|a| a.addr().is_ipv6());
 
@@ -203,13 +223,26 @@ pub fn configure(luid_val: u64, cfg: &WgConfig, full_tunnel: bool) -> anyhow::Re
         add_address(luid_val, addr)?;
     }
 
+    if routing == Routing::AppsOnly {
+        // Une route par défaut par famille d'adresses du tunnel : Windows ne lie une
+        // connexion à une interface (`IP_UNICAST_IF`) que si celle-ci a une route
+        // vers la destination. WireGuard ne laisse ensuite passer que les `AllowedIPs`.
+        for (default, present) in [("0.0.0.0/0", has_v4), ("::/0", has_v6)] {
+            let net: IpNet = default.parse().expect("route par défaut valide");
+            if present {
+                add_route(luid_val, &net, APPS_ONLY_METRIC).map_err(|e| os_err(&format!("ajout de la route {net}"), e))?;
+            }
+        }
+        return Ok(());
+    }
+
     let routes: BTreeSet<IpNet> = cfg
         .peers
         .iter()
         .flat_map(|p| p.allowed_ips.iter().copied())
         .collect();
     for route in &routes {
-        if let Err(err) = add_route(luid_val, route) {
+        if let Err(err) = add_route(luid_val, route, 0) {
             let family_present = if route.addr().is_ipv4() { has_v4 } else { has_v6 };
             if family_present {
                 return Err(os_err(&format!("ajout de la route {route}"), err));
@@ -374,6 +407,14 @@ pub fn luid_of_alias(alias: &str) -> anyhow::Result<u64> {
     }
     // SAFETY: union de 64 bits initialisée par l'API.
     Ok(unsafe { value.Value })
+}
+
+/// Alias (nom affiché par Windows) de l'interface `luid`.
+pub fn alias_of(luid_val: u64) -> Option<String> {
+    let mut buf = [0u16; 257];
+    // SAFETY: tampon local de la taille annoncée (IF_MAX_STRING_SIZE + 1 caractères).
+    let err = unsafe { ConvertInterfaceLuidToAlias(&luid(luid_val), buf.as_mut_ptr(), buf.len()) };
+    (err == NO_ERROR).then(|| wide_str(&buf)).filter(|a| !a.is_empty())
 }
 
 fn wide_str(buf: &[u16]) -> String {
