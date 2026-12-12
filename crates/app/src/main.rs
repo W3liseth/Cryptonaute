@@ -22,18 +22,36 @@ mod updater;
 mod winmove;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use eframe::egui::{self, ViewportBuilder, ViewportCommand};
 
 /// Délai avant la première recherche de mise à jour, puis intervalle entre deux recherches.
 const UPDATE_FIRST_CHECK: Duration = Duration::from_secs(15);
 const UPDATE_INTERVAL: Duration = Duration::from_secs(6 * 3600);
+/// Nouvel essai après une recherche échouée (réseau pas encore prêt, hors ligne…).
+const UPDATE_RETRY: Duration = Duration::from_secs(30 * 60);
+/// Fréquence à laquelle l'échéance est contrôlée. L'échéance suit l'horloge murale :
+/// une mise en veille ne la repousse pas, contrairement à une simple attente.
+const UPDATE_TICK: Duration = Duration::from_secs(5 * 60);
 
 /// L'utilisateur a demandé à quitter (la fermeture n'est alors plus annulée).
 static QUITTING: AtomicBool = AtomicBool::new(false);
 /// Le moteur de rendu a démarré (fenêtre et contexte graphique créés).
 static UI_STARTED: AtomicBool = AtomicBool::new(false);
+/// La fenêtre est masquée (seule l'icône de notification reste).
+static HIDDEN: AtomicBool = AtomicBool::new(false);
+
+/// Vrai si la fenêtre est masquée dans la zone de notification.
+pub fn window_hidden() -> bool {
+    HIDDEN.load(Ordering::SeqCst)
+}
+
+/// Masque la fenêtre ; l'icône de notification permet de la rouvrir.
+pub fn hide_window(ctx: &egui::Context) {
+    HIDDEN.store(true, Ordering::SeqCst);
+    ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+}
 
 /// Quitte l'application ; les tunnels sont déconnectés à la sortie (voir `session`).
 pub fn request_quit() {
@@ -71,6 +89,7 @@ fn spawn_successor<S: AsRef<std::ffi::OsStr>>(args: impl IntoIterator<Item = S>,
 /// Affiche la fenêtre au premier plan (icône de notification, second lancement).
 pub fn show_window() {
     if let Some(ctx) = events::context() {
+        HIDDEN.store(false, Ordering::SeqCst);
         ctx.send_viewport_cmd(ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -82,7 +101,7 @@ pub fn show_window() {
 /// sinon quitte l'application.
 pub fn close_window(ctx: &egui::Context) {
     if tray::is_enabled() {
-        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        hide_window(ctx);
     } else {
         request_quit();
     }
@@ -93,7 +112,7 @@ pub fn handle_close_request(ctx: &egui::Context) {
     if ctx.input(|i| i.viewport().close_requested()) && !QUITTING.load(Ordering::SeqCst) {
         if tray::is_enabled() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            hide_window(ctx);
         } else {
             QUITTING.store(true, Ordering::SeqCst);
         }
@@ -117,22 +136,34 @@ mod mac_tray {
     }
 }
 
+/// Recherche automatique : au démarrage, puis toutes les 6 h. Une mise à jour
+/// trouvée est proposée par l'application (voir `App::on_update_found`).
 fn spawn_update_checks() {
     std::thread::spawn(|| {
         std::thread::sleep(UPDATE_FIRST_CHECK);
+        let mut due = SystemTime::now();
         loop {
-            if settings::load().auto_update {
+            // Une horloge reculée (changement d'heure manuel) ne bloque pas les recherches.
+            let now = SystemTime::now();
+            if due.duration_since(now).is_ok_and(|wait| wait > UPDATE_INTERVAL) {
+                due = now;
+            }
+            if now >= due && settings::load().auto_update {
                 match updater::check() {
                     Ok(found) => {
+                        due = now + UPDATE_INTERVAL;
                         if updater::store(found.clone()) {
                             tray::refresh_soon();
-                            events::post(move |app| app.on_update_found(found, true));
                         }
+                        events::post(move |app| app.on_update_found(found, true));
                     }
-                    Err(e) => eprintln!("recherche de mise à jour : {e}"),
+                    Err(e) => {
+                        due = now + UPDATE_RETRY;
+                        eprintln!("recherche de mise à jour : {e}");
+                    }
                 }
             }
-            std::thread::sleep(UPDATE_INTERVAL);
+            std::thread::sleep(UPDATE_TICK);
         }
     });
 }
@@ -170,6 +201,7 @@ fn main() -> eframe::Result {
 
     // Sans icône de notification, une fenêtre masquée serait inaccessible.
     let visible = !start_hidden || !prefs.show_tray;
+    HIDDEN.store(!visible, Ordering::SeqCst);
     let mut viewport = ViewportBuilder::default()
         .with_title("Cryptonaute")
         .with_app_id("cryptonaute")

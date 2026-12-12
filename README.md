@@ -42,8 +42,8 @@
   lorsqu'un tunnel est actif, menu pour (dé)connecter chaque tunnel en un clic.
 - **Options** : affichage de l'icône de notification, lancement à l'ouverture de session,
   mises à jour automatiques, **Patch notes** (historique des versions).
-- **Mises à jour** : les nouvelles versions publiées sur GitHub sont signalées, puis
-  installées en un clic après vérification de leur signature (voir [Mises à jour](#mises-à-jour)).
+- **Mises à jour** : les nouvelles versions publiées sur GitHub sont recherchées au
+  démarrage puis plusieurs fois par jour, proposées dès leur sortie, puis installées en un clic après vérification de leur signature (voir [Mises à jour](#mises-à-jour)).
 - **Plusieurs tunnels simultanés** : un tunnel complet (ex. une sortie aux États-Unis)
   et des tunnels partiels (ex. votre infrastructure) peuvent être actifs ensemble ; les
   réseaux des tunnels partiels restent prioritaires (voir [Tunnels simultanés](#tunnels-simultanés)).
@@ -184,9 +184,16 @@ sont ignorées (et signalées à l'import) ; voir [Sécurité](#sécurité).
 ### Mises à jour
 
 Cryptonaute recherche les nouvelles versions au démarrage puis toutes les 6 heures
-(option désactivable, bouton *Rechercher une mise à jour* dans les options). Lorsqu'une
-version est disponible, un bandeau apparaît dans la barre latérale, ainsi qu'une entrée
-dans le menu de l'icône de notification. Rien n'est installé sans votre accord.
+(option désactivable, bouton *Rechercher une mise à jour* dans les options). L'échéance
+suit l'heure réelle : une mise en veille ne la repousse pas, et une recherche échouée
+(hors ligne) est retentée 30 minutes plus tard.
+
+Lorsqu'une version est disponible, Cryptonaute **propose de l'installer** : la fenêtre
+de mise à jour s'ouvre, y compris si l'application était réduite dans la zone de
+notification. Elle attend la fermeture d'une fenêtre en cours (édition d'un tunnel…).
+Si vous choisissez *Plus tard*, la proposition revient le lendemain, ou au prochain
+démarrage. Entre-temps, un bandeau reste affiché dans la barre latérale, ainsi qu'une
+entrée dans le menu de l'icône de notification. Rien n'est installé sans votre accord.
 
 L'installation réutilise l'installeur complet de la release, qui met à jour
 l'application **et** le service en même temps :
@@ -416,7 +423,8 @@ CRYPTONAUTE_DEMO=1 CRYPTONAUTE_SCENE=connected CRYPTONAUTE_SCREENSHOT=capture.pn
 ```
 
 Scènes : `main`, `connected`, `multi` (deux tunnels), `scrolled`, `network` (interface
-réseau imposée), `network-menu` (sa liste ouverte), `editor`, `new`, `confirm`, `options`, `notes`, `update`, `toasts`,
+réseau imposée), `network-menu` (sa liste ouverte), `editor`, `new`, `confirm`, `options`, `notes`, `update`,
+`update-auto` (proposition automatique, après fermeture de l'éditeur), `toasts`,
 `hide-show`.
 
 L'interface est rendue en OpenGL (Metal via wgpu sous macOS) ; si OpenGL ne démarre pas,

@@ -14,7 +14,8 @@ pub struct Settings {
     /// Afficher l'icône dans la zone de notification. Si elle est masquée,
     /// fermer la fenêtre quitte l'application.
     pub show_tray: bool,
-    /// Rechercher automatiquement les mises à jour (au démarrage puis toutes les 6 h).
+    /// Rechercher automatiquement les mises à jour (au démarrage puis toutes les 6 h)
+    /// et proposer de les installer.
     pub auto_update: bool,
     /// Interface réseau imposée à chaque tunnel (nom du tunnel → nom de
     /// l'interface). Un tunnel absent utilise toutes les interfaces.

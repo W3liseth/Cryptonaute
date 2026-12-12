@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use cryptonaute_common::config::{self, TunnelSummary, WgConfig};
 use cryptonaute_common::ipc::{NetInterface, ServiceStatus, TunnelStatus};
@@ -135,6 +136,11 @@ pub struct App {
     pub update: Option<UpdateInfoView>,
     pub update_ui: UpdateUi,
     pub checking_update: bool,
+    /// Une mise à jour trouvée automatiquement attend d'être proposée (dès
+    /// qu'aucune autre fenêtre de dialogue n'est ouverte).
+    offer_update: bool,
+    /// Dernière version proposée, et quand.
+    update_offered: Option<(String, Instant)>,
     /// Apparition des éléments de la liste (animation d'entrée).
     pub list_appear: HashMap<String, f64>,
     /// Changement de tunnel affiché (animation d'entrée de la vue).
@@ -156,6 +162,9 @@ pub struct App {
 
 pub type UpdateInfoView = updater::UpdateInfo;
 
+/// Délai avant de reproposer une mise à jour écartée (« Plus tard »).
+const UPDATE_REMINDER: Duration = Duration::from_secs(24 * 3600);
+
 impl App {
     pub fn new(ctx: &egui::Context) -> Self {
         let mut app = App {
@@ -176,6 +185,8 @@ impl App {
             update: updater::available(),
             update_ui: UpdateUi::default(),
             checking_update: false,
+            offer_update: false,
+            update_offered: None,
             list_appear: HashMap::new(),
             view_since: 0.0,
             pulses: HashMap::new(),
@@ -843,20 +854,48 @@ impl App {
 
     // ---------- Mises à jour ----------
 
-    /// Une mise à jour a été trouvée (recherche automatique ou manuelle).
-    pub fn on_update_found(&mut self, info: Option<updater::UpdateInfo>, announce: bool) {
-        let is_new = info.as_ref().map(|i| &i.version) != self.update.as_ref().map(|i| &i.version);
+    /// Résultat d'une recherche de mise à jour. Trouvée automatiquement, elle est
+    /// proposée : une première fois, puis chaque jour tant qu'elle est écartée.
+    pub fn on_update_found(&mut self, info: Option<updater::UpdateInfo>, automatic: bool) {
         self.update = info;
-        if let (true, true, Some(i)) = (announce, is_new, &self.update) {
-            let version = i.version.clone();
-            self.toast_for(format!("Cryptonaute {version} est disponible"), ToastKind::Info, 6.0);
+        let Some(version) = self.update.as_ref().map(|i| i.version.clone()) else {
+            self.offer_update = false;
+            return;
+        };
+        let offered = self.update_offered.as_ref().is_some_and(|(v, at)| *v == version && at.elapsed() < UPDATE_REMINDER);
+        if automatic && !offered {
+            self.offer_update = true;
         }
+    }
+
+    /// Ouvre la proposition de mise à jour en attente, sans interrompre une autre
+    /// fenêtre de dialogue (édition d'un tunnel…). Appelé à chaque passage.
+    pub fn offer_pending_update(&mut self, ctx: &egui::Context) {
+        if !self.offer_update || self.update.is_none() {
+            return;
+        }
+        let already_open = self.has_modal_of(|m| matches!(m, Modal::Update));
+        if self.has_modal() && !already_open {
+            return;
+        }
+        self.offer_update = false;
+        if already_open {
+            self.update_offered = self.update.as_ref().map(|i| (i.version.clone(), Instant::now()));
+            return;
+        }
+        if crate::window_hidden() {
+            crate::show_window();
+        } else if !ctx.input(|i| i.viewport().focused.unwrap_or(true)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        }
+        self.open_update();
     }
 
     pub fn open_update(&mut self) {
         if self.update.is_some() && !self.has_modal_of(|m| matches!(m, Modal::Update)) {
             self.update_ui = UpdateUi::default();
             self.open_modal(Modal::Update);
+            self.update_offered = self.update.as_ref().map(|i| (i.version.clone(), Instant::now()));
         }
     }
 

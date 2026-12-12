@@ -36,6 +36,7 @@ impl eframe::App for App {
         self.pacer.wait(ctx);
         self.now = format::now_secs();
         self.drain_jobs();
+        self.offer_pending_update(ctx);
         crate::handle_close_request(ctx);
     }
 

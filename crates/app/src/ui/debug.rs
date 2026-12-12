@@ -46,6 +46,7 @@ impl Scene {
         let elapsed = app.now - scene.started;
         let delay = match scene.name.as_str() {
             "connected" | "multi" | "scrolled" | "network" | "network-menu" | "hide-show" => 6.0,
+            "update-auto" => 4.0,
             _ => 2.5,
         };
         if scene.name == "multi" && scene.step > 1 && elapsed > 2.2 && !app.is_active("homelab") && app.pending.is_none() {
@@ -120,11 +121,23 @@ impl Scene {
                 app.on_update_found(Some(info), false);
                 app.open_update();
             }
+            "update-auto" => {
+                // Recherche automatique : la proposition attend la fermeture de l'éditeur.
+                app.select("bureau-paris");
+                app.edit_tunnel();
+                let info = crate::updater::UpdateInfo::demo();
+                crate::updater::store(Some(info.clone()));
+                app.on_update_found(Some(info), true);
+                crate::events::spawn(
+                    || std::thread::sleep(std::time::Duration::from_secs(2)),
+                    |app, ()| app.close_modal_where(|m| matches!(m, super::app::Modal::Editor(_))),
+                );
+            }
             "hide-show" => {
                 // Masque la fenêtre puis la réaffiche depuis un autre thread,
                 // comme le fait l'icône de notification.
                 if let Some(ctx) = crate::events::context() {
-                    ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                    crate::hide_window(&ctx);
                 }
                 std::thread::spawn(|| {
                     std::thread::sleep(std::time::Duration::from_secs(3));

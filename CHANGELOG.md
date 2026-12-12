@@ -4,6 +4,16 @@ Toutes les évolutions notables de Cryptonaute, de la plus récente à la plus a
 Chaque section `## X.Y.Z` est aussi utilisée comme notes de la release GitHub et
 affichée dans l'application (*Options › Patch notes*).
 
+## 0.6.3 — 2026-12-12
+
+### Nouveautés
+- **Mises à jour proposées automatiquement** : dès qu'une nouvelle version est trouvée, Cryptonaute ouvre la fenêtre de mise à jour, même s'il était réduit dans la zone de notification. Elle attend la fermeture d'une fenêtre en cours (édition d'un tunnel…).
+- Si vous choisissez *Plus tard*, la proposition revient le lendemain, ou au prochain démarrage.
+
+### Corrections
+- La recherche de mises à jour (au démarrage puis toutes les 6 heures) n'est plus retardée par la mise en veille de l'ordinateur.
+- Une recherche échouée (hors ligne, réseau pas encore prêt au démarrage) est retentée au bout de 30 minutes au lieu de 6 heures.
+
 ## 0.6.2 — 2026-12-12
 
 ### Nouveautés
