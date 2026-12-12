@@ -392,7 +392,7 @@ pub fn text(ui: &mut Ui, job: LayoutJob) -> Response {
 }
 
 
-/// Élément d'une [`dropdown`] : libellé, description facultative, choix actuel.
+/// Élément d'une [`chip_dropdown`] : libellé, description facultative, choix actuel.
 pub struct DropOption<'a> {
     pub label: &'a str,
     pub hint: &'a str,
@@ -402,30 +402,53 @@ pub struct DropOption<'a> {
 /// Fond opaque des menus déroulants (au-dessus des cartes « verre »).
 const MENU_FILL: Color32 = Color32::from_rgb(0x15, 0x17, 0x26);
 
-/// Liste déroulante du thème : champ avec chevron, menu sombre à coins arrondis.
-/// Renvoie la réponse du champ (`clicked()` à l'ouverture) et l'élément choisi.
-pub fn dropdown(ui: &mut Ui, id: Id, text: &str, options: &[DropOption], width: f32, accent: Accent) -> (Response, Option<usize>) {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
+/// Liste déroulante en forme de puce (hauteur et forme de [`chip`]), avec un menu
+/// sombre à coins arrondis. `note` s'affiche au bas du menu (recherche en cours,
+/// erreur…). Renvoie la réponse de la puce (`clicked()` à l'ouverture) et
+/// l'élément choisi.
+#[allow(clippy::too_many_arguments)]
+pub fn chip_dropdown(
+    ui: &mut Ui,
+    id: Id,
+    icon: Icon,
+    text: &str,
+    options: &[DropOption],
+    note: Option<&str>,
+    menu_width: f32,
+    accent: Accent,
+) -> (Response, Option<usize>) {
+    let mut job = theme::job(text, 12.0, Weight::Regular, theme::TEXT_2);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(220.0);
+    let galley = ui.painter().layout_job(job);
+    let size = Vec2::new(10.0 + 13.0 + 6.0 + galley.size().x + 8.0 + 9.0 + 10.0, 26.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let popup_id = id.with("menu");
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     let hover = hover_anim(ui, response.id, response.hovered());
     let focus = ui.ctx().animate_bool_with_time(id.with("open"), open, 0.2);
-    field_frame(ui, rect, 10.0, focus, false, accent, theme::lerp(theme::SURFACE, theme::SURFACE_2, hover));
+    let fill = theme::lerp(theme::SURFACE_2, theme::SURFACE_3, hover.max(focus));
+    let stroke = theme::lerp(theme::BORDER, theme::fade(accent.a1, 0.7), focus);
+    ui.painter().add(RectShape::new(rect, cr(13.0), fill, Stroke::new(1.0, stroke), StrokeKind::Inside));
+    let color = theme::lerp(theme::TEXT_2, theme::TEXT, hover.max(focus));
+    icons::paint_centered(ui, icon, Pos2::new(rect.left() + 10.0 + 6.5, rect.center().y), 13.0, color);
+    ui.painter().galley(Pos2::new(rect.left() + 29.0, rect.center().y - galley.size().y / 2.0), galley, color);
+    chevron(ui, Pos2::new(rect.right() - 14.5, rect.center().y), 3.5, focus, color);
 
-    let mut job = theme::job(text, 13.0, Weight::Regular, theme::TEXT);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 44.0);
-    let galley = ui.painter().layout_job(job);
-    ui.painter().galley(Pos2::new(rect.left() + 12.0, rect.center().y - galley.size().y / 2.0), galley, theme::TEXT);
+    let picked = menu(&response, popup_id, options, note, menu_width, accent);
+    (response.on_hover_cursor(CursorIcon::PointingHand), picked)
+}
 
-    // Chevron, retourné quand le menu est ouvert.
-    let c = Pos2::new(rect.right() - 17.0, rect.center().y);
-    let dy = 2.5 * (1.0 - 2.0 * focus);
-    let color = theme::lerp(theme::MUTED, theme::TEXT, hover.max(focus));
+/// Chevron d'une liste déroulante, retourné quand le menu est ouvert (`open` = 1).
+fn chevron(ui: &Ui, c: Pos2, half: f32, open: f32, color: Color32) {
+    let dy = half * 0.55 * (1.0 - 2.0 * open);
     ui.painter().line(
-        vec![c + Vec2::new(-4.5, -dy), c + Vec2::new(0.0, dy), c + Vec2::new(4.5, -dy)],
+        vec![c + Vec2::new(-half, -dy), c + Vec2::new(0.0, dy), c + Vec2::new(half, -dy)],
         Stroke::new(1.6, color),
     );
+}
 
+/// Menu d'une liste déroulante, ouvert et fermé par `button` ; renvoie l'élément choisi.
+fn menu(button: &Response, popup_id: Id, options: &[DropOption], note: Option<&str>, width: f32, accent: Accent) -> Option<usize> {
     let mut picked = None;
     let frame = egui::Frame::new()
         .fill(MENU_FILL)
@@ -433,7 +456,7 @@ pub fn dropdown(ui: &mut Ui, id: Id, text: &str, options: &[DropOption], width: 
         .corner_radius(12.0)
         .inner_margin(6.0)
         .shadow(egui::Shadow { offset: [0, 10], blur: 28, spread: 0, color: Color32::from_black_alpha(140) });
-    egui::Popup::from_toggle_button_response(&response)
+    egui::Popup::from_toggle_button_response(button)
         .id(popup_id)
         .width(width)
         .gap(6.0)
@@ -476,6 +499,14 @@ pub fn dropdown(ui: &mut Ui, id: Id, text: &str, options: &[DropOption], width: 
                     picked = Some(i);
                 }
             }
+            if let Some(note) = note {
+                ui.add_space(4.0);
+                let mut job = theme::job(note, 11.5, Weight::Regular, theme::MUTED);
+                job.wrap.max_width = inner_w - 20.0;
+                let g = ui.painter().layout_job(job);
+                let (r, _) = ui.allocate_exact_size(Vec2::new(inner_w, g.size().y + 8.0), Sense::hover());
+                ui.painter().galley(Pos2::new(r.left() + 10.0, r.top() + 2.0), g, theme::MUTED);
+            }
         });
-    (response.on_hover_cursor(CursorIcon::PointingHand), picked)
+    picked
 }

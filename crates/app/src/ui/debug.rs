@@ -47,13 +47,23 @@ impl Scene {
         let delay = match scene.name.as_str() {
             "connected" | "multi" | "scrolled" | "network" | "network-menu" | "hide-show" => 6.0,
             "update-auto" => 4.0,
+            "network-switch" => 5.0,
             _ => 2.5,
         };
         if scene.name == "multi" && scene.step > 1 && elapsed > 2.2 && !app.is_active("homelab") && app.pending.is_none() {
             app.select("homelab");
             app.toggle_power();
         }
-        // Menu « Réseau » ouvert, une fois la vue défilée jusqu'en bas.
+        // Changement d'interface d'un tunnel connecté : reconnexion automatique.
+        if scene.name == "network-switch"
+            && elapsed > 2.0
+            && app.pending.is_none()
+            && app.is_active("bureau-paris")
+            && app.current().is_some_and(|t| t.interface.is_none())
+        {
+            app.set_tunnel_interface("bureau-paris", Some("Wi-Fi".into()));
+        }
+        // Menu de l'interface réseau ouvert, une fois la connexion établie.
         if scene.name == "network-menu" && elapsed > 4.0 {
             if let Some(name) = app.selected.clone() {
                 egui::Popup::open_id(ctx, egui::Id::new(format!("network-{name}")).with("menu"));
@@ -102,7 +112,11 @@ impl Scene {
                 app.select("bureau-paris");
                 app.set_tunnel_interface("bureau-paris", Some("Wi-Fi".into()));
                 app.toggle_power();
-                app.scroll_to_bottom = true;
+            }
+            "network-switch" => {
+                app.select("bureau-paris");
+                app.set_tunnel_interface("bureau-paris", None);
+                app.toggle_power();
             }
             "editor" => {
                 app.select("bureau-paris");

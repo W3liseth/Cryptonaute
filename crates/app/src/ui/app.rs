@@ -371,6 +371,12 @@ impl App {
         }
         let name = t.name.clone();
         let disconnecting = self.is_active(&name);
+        self.power(name, disconnecting, None);
+    }
+
+    /// Connecte (ou déconnecte) le tunnel `name`. `done` remplace le message de
+    /// réussite. Connecter un tunnel actif le reconnecte : le service le remplace.
+    fn power(&mut self, name: String, disconnecting: bool, done: Option<String>) {
         let before: Vec<String> = self.active_list().iter().map(|s| s.name.clone()).collect();
         self.pending = Some(Pending {
             kind: if disconnecting { PendingKind::Disconnect } else { PendingKind::Connect },
@@ -395,7 +401,9 @@ impl App {
                         app.traffic.remove(&name);
                         app.sample_traffic();
                         app.toast(
-                            if disconnecting { format!("Déconnecté de « {name} »") } else { format!("Connecté à « {name} »") },
+                            done.unwrap_or_else(|| {
+                                if disconnecting { format!("Déconnecté de « {name} »") } else { format!("Connecté à « {name} »") }
+                            }),
                             ToastKind::Success,
                         );
                         // Un tunnel complet en remplace un autre : on le signale.
@@ -438,24 +446,32 @@ impl App {
         );
     }
 
-    /// Impose une interface réseau au tunnel `name` (`None` : toutes).
+    /// Impose une interface réseau au tunnel `name` (`None` : toutes). Un tunnel
+    /// actif est aussitôt reconnecté pour l'appliquer.
     pub fn set_tunnel_interface(&mut self, name: &str, interface: Option<String>) {
         let label = interface.clone();
-        match self.backend.set_interface(name, interface) {
-            Ok(()) => {
-                self.load_tunnels(None);
-                self.toast(
-                    match label {
-                        Some(i) => format!("« {name} » passera par « {i} »"),
-                        None => format!("« {name} » utilisera toutes les interfaces réseau"),
-                    },
-                    ToastKind::Success,
-                );
-                if self.is_active(name) {
-                    self.toast_for("Reconnectez le tunnel pour appliquer ce choix", ToastKind::Info, 5.5);
-                }
-            }
-            Err(e) => self.toast(e, ToastKind::Error),
+        if let Err(e) = self.backend.set_interface(name, interface) {
+            self.toast(e, ToastKind::Error);
+            return;
+        }
+        self.load_tunnels(None);
+        if !self.is_active(name) {
+            self.toast(
+                match label {
+                    Some(i) => format!("« {name} » passera par « {i} »"),
+                    None => format!("« {name} » utilisera toutes les interfaces réseau"),
+                },
+                ToastKind::Success,
+            );
+        } else if self.pending.is_some() || self.service.available == Some(false) {
+            // Une autre opération est en cours : elle ne peut pas être interrompue.
+            self.toast_for("Choix enregistré : reconnectez le tunnel pour l’appliquer", ToastKind::Info, 5.5);
+        } else {
+            let done = match label {
+                Some(i) => format!("« {name} » reconnecté par « {i} »"),
+                None => format!("« {name} » reconnecté sur toutes les interfaces"),
+            };
+            self.power(name.to_string(), false, Some(done));
         }
     }
 

@@ -508,6 +508,7 @@ impl App {
                 }
                 let n = s.peers.len();
                 widgets::chip(&mut chips, Icon::Server, &format!("{n} pair{}", if n > 1 { "s" } else { "" }), ChipKind::Normal, accent);
+                self.network_chip(&mut chips, &t, accent);
                 if !s.warnings.is_empty() {
                     let w = s.warnings.len();
                     widgets::chip(&mut chips, Icon::Warn, &format!("{w} avertissement{}", if w > 1 { "s" } else { "" }), ChipKind::Warn, accent)
@@ -533,7 +534,7 @@ impl App {
         ui.add_space(16.0);
         chart::chart_card(self, ui, width, &t.name);
         ui.add_space(16.0);
-        self.details(ui, width, &t, accent);
+        self.details(ui, width, &t);
     }
 
     /// Carte de connexion : bouton, état et informations rapides.
@@ -741,13 +742,12 @@ impl App {
     }
 
     /// Cartes « Interface » et « Pairs ».
-    fn details(&mut self, ui: &mut Ui, width: f32, t: &crate::backend::TunnelEntry, accent: Accent) {
+    fn details(&mut self, ui: &mut Ui, width: f32, t: &crate::backend::TunnelEntry) {
         let Some(s) = t.summary.clone() else { return };
         let narrow = ui.ctx().content_rect().width() < 1080.0;
         let col = if narrow { width } else { (width - 16.0) / 2.0 };
         let start = ui.cursor().min;
         let mut out = ListOut::default();
-        let mut network = Some(self.network_row(t));
 
         let mut interface = |ui: &mut Ui| {
             card_title(ui, "Interface");
@@ -760,10 +760,7 @@ impl App {
             if let Some(p) = s.listen_port {
                 rows.push(("Port d’écoute", Row::Tags(vec![p.to_string()])));
             }
-            if let Some(row) = network.take() {
-                rows.push(("Réseau", row));
-            }
-            definition_list(ui, &rows, &mut out, accent);
+            definition_list(ui, &rows, &mut out);
         };
         let left = Rect::from_min_size(start, Vec2::new(col, 10_000.0));
         let mut lui = ui.new_child(UiBuilder::new().max_rect(left));
@@ -789,7 +786,7 @@ impl App {
                 if p.has_preshared_key {
                     rows.push(("Clé pré-partagée", Row::Tags(vec!["activée".into()])));
                 }
-                definition_list(ui, &rows, &mut out, accent);
+                definition_list(ui, &rows, &mut out);
             }
         });
         let bottom = lrect.bottom().max(rrect.bottom());
@@ -798,18 +795,11 @@ impl App {
             ui.ctx().copy_text(text);
             self.toast_for("Copié dans le presse-papiers", super::app::ToastKind::Success, 1.8);
         }
-        if out.opened {
-            self.refresh_interfaces();
-        }
-        if let Some(choice) = out.picked {
-            if choice != t.interface {
-                self.set_tunnel_interface(&t.name, choice);
-            }
-        }
     }
 
-    /// Sélecteur de l'interface réseau par laquelle le tunnel joint ses serveurs.
-    fn network_row(&self, t: &crate::backend::TunnelEntry) -> Row {
+    /// Puce de l'en-tête qui choisit l'interface réseau par laquelle le tunnel
+    /// joint ses serveurs ; un tunnel actif est reconnecté sur la nouvelle.
+    fn network_chip(&mut self, ui: &mut Ui, t: &crate::backend::TunnelEntry, accent: Accent) {
         const AUTO: &str = "Toutes les interfaces";
         let mut options = vec![Choice {
             value: None,
@@ -841,11 +831,22 @@ impl App {
             Some(Err(e)) => Some(format::capitalize(e)),
             _ => None,
         };
-        Row::Select {
-            id: format!("network-{}", t.name),
-            selected,
-            options,
-            status,
+        let items: Vec<widgets::DropOption> = options
+            .iter()
+            .enumerate()
+            .map(|(i, o)| widgets::DropOption { label: &o.label, hint: &o.hint, selected: i == selected })
+            .collect();
+        let id = Id::new(format!("network-{}", t.name));
+        let (resp, picked) =
+            widgets::chip_dropdown(ui, id, Icon::Network, &options[selected].label, &items, status.as_deref(), 280.0, accent);
+        let resp = resp.on_hover_text("Interface réseau par laquelle le tunnel joint ses serveurs");
+        if resp.clicked() {
+            self.refresh_interfaces();
+        }
+        if let Some(choice) = picked.map(|i| options[i].value.clone()) {
+            if choice != t.interface {
+                self.set_tunnel_interface(&t.name, choice);
+            }
         }
     }
 }
@@ -878,28 +879,16 @@ struct Choice {
 enum Row {
     Tags(Vec<String>),
     Copy(String),
-    /// Liste déroulante : `selected` est l'indice du choix actuel, `status` une
-    /// note sous la liste.
-    Select {
-        id: String,
-        selected: usize,
-        options: Vec<Choice>,
-        status: Option<String>,
-    },
 }
 
 /// Actions de l'utilisateur dans une liste de définitions.
 #[derive(Default)]
 struct ListOut {
     copied: Option<String>,
-    /// Valeur choisie dans une liste déroulante.
-    picked: Option<Option<String>>,
-    /// Une liste déroulante vient d'être ouverte.
-    opened: bool,
 }
 
 /// Liste de définitions (`<dl>`) : libellé à gauche, valeurs à droite.
-fn definition_list(ui: &mut Ui, rows: &[(&str, Row)], out: &mut ListOut, accent: Accent) {
+fn definition_list(ui: &mut Ui, rows: &[(&str, Row)], out: &mut ListOut) {
     let label_w = rows
         .iter()
         .map(|(k, _)| ui.painter().layout_job(theme::job(*k, 13.0, Weight::Regular, theme::MUTED)).size().x)
@@ -909,9 +898,7 @@ fn definition_list(ui: &mut Ui, rows: &[(&str, Row)], out: &mut ListOut, accent:
             ui.add_space(10.0);
         }
         ui.horizontal_top(|ui| {
-            // Libellé centré sur la hauteur de la liste déroulante.
-            let label_h = if matches!(row, Row::Select { .. }) { 32.0 } else { 20.0 };
-            let (r, _) = ui.allocate_exact_size(Vec2::new(label_w + 16.0, label_h), Sense::hover());
+            let (r, _) = ui.allocate_exact_size(Vec2::new(label_w + 16.0, 20.0), Sense::hover());
             let g = ui.painter().layout_job(theme::job(*k, 13.0, Weight::Regular, theme::MUTED));
             ui.painter().galley(Pos2::new(r.left(), r.center().y - g.size().y / 2.0), g, theme::MUTED);
             ui.vertical(|ui| {
@@ -939,29 +926,6 @@ fn definition_list(ui: &mut Ui, rows: &[(&str, Row)], out: &mut ListOut, accent:
                             if widgets::copy_button(ui).clicked() {
                                 out.copied = Some(value.clone());
                             }
-                        }
-                        Row::Select { id, selected, options, status } => {
-                            let width = (ui.available_width() - 4.0).clamp(120.0, 280.0);
-                            ui.vertical(|ui| {
-                                let items: Vec<widgets::DropOption> = options
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, o)| widgets::DropOption { label: &o.label, hint: &o.hint, selected: i == *selected })
-                                    .collect();
-                                let text = options.get(*selected).map_or("", |o| o.label.as_str());
-                                let (resp, picked) = widgets::dropdown(ui, Id::new(id.as_str()), text, &items, width, accent);
-                                if resp.clicked() {
-                                    out.opened = true;
-                                }
-                                if let Some(i) = picked {
-                                    out.picked = Some(options[i].value.clone());
-                                }
-                                if let Some(note) = status {
-                                    let mut job = theme::job(note.as_str(), 12.0, Weight::Regular, theme::MUTED);
-                                    job.wrap.max_width = width;
-                                    widgets::text(ui, job);
-                                }
-                            });
                         }
                     }
                 });

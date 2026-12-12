@@ -4,6 +4,12 @@ Toutes les évolutions notables de Cryptonaute, de la plus récente à la plus a
 Chaque section `## X.Y.Z` est aussi utilisée comme notes de la release GitHub et
 affichée dans l'application (*Options › Patch notes*).
 
+## 0.6.5 — 2026-12-12
+
+### Améliorations
+- **Le choix de l'interface réseau passe dans l'en-tête du tunnel**, à côté de *Tout le trafic* et du nombre de pairs : une puce déroulante indique l'interface utilisée et permet d'en changer.
+- **Changer d'interface sur un tunnel connecté le reconnecte aussitôt** par la nouvelle interface : plus besoin de le déconnecter puis de le reconnecter.
+
 ## 0.6.4 — 2026-12-12
 
 ### Corrections

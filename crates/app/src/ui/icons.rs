@@ -22,6 +22,7 @@ pub enum Icon {
     Globe,
     Split,
     Server,
+    Network,
     Check,
     Close,
     Info,
@@ -66,6 +67,11 @@ fn paths(icon: Icon) -> (&'static str, u32, f32) {
             2.0,
         ),
         Split => (r#"<path d="M6 3v6a3 3 0 003 3h6a3 3 0 013 3v6M6 21v-6"/>"#, 24, 2.0),
+        Network => (
+            r#"<rect x="9" y="2" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="16" y="16" width="6" height="6" rx="1"/><path d="M12 8v4M5 16v-4h14v4"/>"#,
+            24,
+            2.0,
+        ),
         Server => (
             r#"<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>"#,
             24,

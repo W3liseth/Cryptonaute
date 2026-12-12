@@ -162,8 +162,9 @@ défaut celui du dernier tunnel activé.
 
 ### Interface réseau d'un tunnel
 
-Dans la carte *Interface* d'un tunnel, la liste **Réseau** choisit l'interface par
-laquelle le tunnel joint ses serveurs :
+Dans l'en-tête d'un tunnel, à côté de *Tout le trafic* et du nombre de pairs, la puce
+déroulante de l'interface réseau choisit l'interface par laquelle le tunnel joint ses
+serveurs :
 
 - **Toutes les interfaces** (par défaut) : le système choisit, comme avant, et change
   d'interface si celle-ci se déconnecte ;
@@ -184,8 +185,10 @@ Ce verrou repose sur :
 
 Tout le trafic vers l'adresse du serveur est concerné, pas seulement celui de WireGuard.
 
-Le choix est propre à chaque utilisateur et à chaque tunnel (il suit un renommage), et
-s'applique à la connexion suivante. La liste ne propose que les interfaces actives qui
+Le choix est propre à chaque utilisateur et à chaque tunnel (il suit un renommage). Sur
+un tunnel connecté, il s'applique aussitôt : le tunnel est reconnecté par la nouvelle
+interface (si elle ne permet pas de joindre le serveur, il reste déconnecté avec un
+message d'erreur). La liste ne propose que les interfaces actives qui
 ont une route par défaut ; une interface choisie mais absente reste affichée comme
 « indisponible ». Si elle ne permet pas de joindre le serveur, la connexion échoue avec
 un message explicite plutôt que de passer par une autre interface. Un même serveur ne
@@ -436,7 +439,8 @@ CRYPTONAUTE_DEMO=1 CRYPTONAUTE_SCENE=connected CRYPTONAUTE_SCREENSHOT=capture.pn
 ```
 
 Scènes : `main`, `connected`, `multi` (deux tunnels), `scrolled`, `network` (interface
-réseau imposée), `network-menu` (sa liste ouverte), `editor`, `new`, `confirm`, `options`, `notes`, `update`,
+réseau imposée), `network-menu` (sa liste ouverte), `network-switch` (changement d'interface d'un tunnel
+connecté), `editor`, `new`, `confirm`, `options`, `notes`, `update`,
 `update-auto` (proposition automatique, après fermeture de l'éditeur), `toasts`,
 `hide-show`.
 
