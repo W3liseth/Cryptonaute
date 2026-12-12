@@ -424,6 +424,12 @@ impl WgConfig {
                 }
             }
         }
+        self.address_conflict_with(other)
+    }
+
+    /// Adresse commune aux deux tunnels : seul conflit possible quand l'un d'eux est
+    /// réservé aux applications (il ne pose aucune route).
+    pub fn address_conflict_with(&self, other: &WgConfig) -> Option<String> {
         for a in &self.interface.addresses {
             if other.interface.addresses.iter().any(|b| a.addr() == b.addr()) {
                 return Some(format!("tous deux utilisent l'adresse {}", a.addr()));

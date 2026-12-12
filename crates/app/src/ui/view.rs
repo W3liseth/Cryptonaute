@@ -7,7 +7,7 @@ use eframe::egui::{
 };
 use eframe::epaint::RectShape;
 
-use super::app::{App, PendingKind};
+use super::app::{App, PendingKind, Tab};
 use super::icons::{self, Icon};
 use super::paint::{self, cr, WithOpacity};
 use super::theme::{self, Accent, Mood, Weight};
@@ -60,6 +60,8 @@ impl App {
         name.sections[0].format.extra_letter_spacing = 0.2;
         let galley = ui.painter().layout_job(name);
         ui.painter().galley(Pos2::new(logo.right() + 10.0, rect.center().y - galley.size().y / 2.0), galley, theme::TEXT);
+
+        self.tab_switch(ui, rect, accent);
 
         if MACOS {
             return;
@@ -116,12 +118,14 @@ impl App {
         let actions_h = 38.0;
         let mut y = inner.top();
 
-        // En-tête : « TUNNELS » et compteur
-        let head = theme::caps("Tunnels", 13.0, 1.6, theme::MUTED);
+        // En-tête : « TUNNELS » (ou « SORTIES ») et compteur
+        let apps = self.tab == Tab::Applications;
+        let head = theme::caps(if apps { "Sorties" } else { "Tunnels" }, 13.0, 1.6, theme::MUTED);
         let galley = ui.painter().layout_job(head);
         let head_h = 20.0;
         ui.painter().galley(Pos2::new(inner.left() + 4.0, y + (head_h - galley.size().y) / 2.0), galley.clone(), theme::MUTED);
-        let count = ui.painter().layout_job(theme::job(self.tunnels.len().to_string(), 11.0, Weight::Bold, theme::TEXT_2));
+        let n = if apps { self.routing.exits.len() } else { self.tunnels.len() };
+        let count = ui.painter().layout_job(theme::job(n.to_string(), 11.0, Weight::Bold, theme::TEXT_2));
         let pill = Rect::from_min_size(
             Pos2::new(inner.left() + 4.0 + galley.size().x + 10.0, y + (head_h - 18.0) / 2.0),
             Vec2::new(count.size().x + 16.0, 18.0),
@@ -151,17 +155,25 @@ impl App {
         // Liste
         let list_bottom = inner.bottom() - foot_h - gap - banner_h - actions_h - gap;
         let list_rect = Rect::from_min_max(Pos2::new(inner.left(), y), Pos2::new(inner.right(), list_bottom));
-        self.tunnel_list(ui, list_rect, accent);
+        if apps {
+            self.exit_list(ui, list_rect, accent);
+        } else {
+            self.tunnel_list(ui, list_rect, accent);
+        }
         y = list_bottom + gap;
 
-        // Actions : Importer / Nouveau
+        // Actions : Importer / Nouveau (ou Nouvelle sortie)
         let half = (inner.width() - 8.0) / 2.0;
         let mut row = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(Pos2::new(inner.left(), y), Vec2::new(inner.width(), actions_h))).layout(Layout::left_to_right(Align::Center)));
         row.spacing_mut().item_spacing.x = 8.0;
-        if Button::new("Importer").icon(Icon::Import).kind(Kind::Ghost).width(half).show(&mut row, accent).on_hover_text("Importer un fichier .conf (Ctrl+O)").clicked() {
+        if apps {
+            if Button::new("Nouvelle sortie").icon(Icon::Plus).kind(Kind::Primary).width(inner.width()).show(&mut row, accent).on_hover_text("Nouvelle sortie réseau (Ctrl+N)").clicked() {
+                self.new_exit();
+            }
+        } else if Button::new("Importer").icon(Icon::Import).kind(Kind::Ghost).width(half).show(&mut row, accent).on_hover_text("Importer un fichier .conf (Ctrl+O)").clicked() {
             self.pick_import_files();
         }
-        if Button::new("Nouveau").icon(Icon::Plus).kind(Kind::Primary).width(half).show(&mut row, accent).on_hover_text("Nouveau tunnel (Ctrl+N)").clicked() {
+        if !apps && Button::new("Nouveau").icon(Icon::Plus).kind(Kind::Primary).width(half).show(&mut row, accent).on_hover_text("Nouveau tunnel (Ctrl+N)").clicked() {
             self.new_tunnel();
         }
         y += actions_h + gap;
@@ -372,7 +384,10 @@ impl App {
                         self.service_banner(ui);
                         ui.add_space(16.0);
                     }
-                    if self.tunnels.is_empty() {
+                    if self.tab == Tab::Applications {
+                        let h = (rect.height() - 46.0).max(420.0);
+                        self.routing_view(ui, width, h, accent);
+                    } else if self.tunnels.is_empty() {
                         let h = (rect.height() - 46.0).max(420.0);
                         self.empty_view(ui, width, h, accent);
                     } else if self.current().is_some() {
@@ -501,7 +516,9 @@ impl App {
                 widgets::chip(&mut chips, Icon::Warn, e, ChipKind::Warn, accent);
             }
             (None, Some(s)) => {
-                if s.full_tunnel {
+                if t.apps_only {
+                    // Le mode est affiché par la puce « Applications uniquement ».
+                } else if s.full_tunnel {
                     widgets::chip(&mut chips, Icon::Globe, "Tout le trafic", ChipKind::Accent, accent);
                 } else {
                     widgets::chip(&mut chips, Icon::Split, "Tunnel partiel", ChipKind::Normal, accent);
@@ -509,6 +526,7 @@ impl App {
                 let n = s.peers.len();
                 widgets::chip(&mut chips, Icon::Server, &format!("{n} pair{}", if n > 1 { "s" } else { "" }), ChipKind::Normal, accent);
                 self.network_chip(&mut chips, &t, accent);
+                self.apps_only_chip(&mut chips, &t, accent);
                 if !s.warnings.is_empty() {
                     let w = s.warnings.len();
                     widgets::chip(&mut chips, Icon::Warn, &format!("{w} avertissement{}", if w > 1 { "s" } else { "" }), ChipKind::Warn, accent)
@@ -642,7 +660,9 @@ impl App {
                 let st = st.cloned();
                 let since = st.as_ref().map(|s| self.now - s.connected_since as f64).unwrap_or(0.0);
                 let hs = st.as_ref().and_then(|s| s.last_handshake);
-                let sub = if hs.is_none() && since > 8.0 {
+                let sub = if t.apps_only && hs.is_some() {
+                    "Réservé aux applications : seules les sorties de l’onglet « Applications » l’utilisent".to_string()
+                } else if hs.is_none() && since > 8.0 {
                     return ("Connecté".into(), "En attente de la poignée de main… vérifiez l’endpoint et les clés".into(), true);
                 } else if hs.is_some_and(|h| self.now - h as f64 > 180.0) {
                     return ("Connecté".into(), "Le serveur ne répond plus depuis quelques minutes".into(), true);
@@ -664,6 +684,8 @@ impl App {
             Mood::Disconnected => {
                 let sub = if self.service.available == Some(false) {
                     "Le service Cryptonaute est requis pour se connecter".to_string()
+                } else if t.apps_only && t.error.is_none() {
+                    "Réservé aux applications : le routage du système ne changera pas".to_string()
                 } else if t.error.is_some() || others.is_empty() {
                     "Cliquez sur le bouton pour vous connecter".to_string()
                 } else if full && other_full.is_some() {
@@ -690,6 +712,7 @@ impl App {
         let rx = format::bytes(st.as_ref().map_or(0.0, |s| s.rx_bytes as f64));
         let tx = format::bytes(st.as_ref().map_or(0.0, |s| s.tx_bytes as f64));
         let (mode, mode_sub) = match &t.summary {
+            Some(_) if t.apps_only => ("Applications".to_string(), "Seules les sorties l’utilisent".to_string()),
             Some(s) if s.full_tunnel => ("Complet".to_string(), "Tout le trafic passe par le VPN".to_string()),
             Some(s) => ("Partiel".to_string(), format!("{} réseau(x) routé(s)", s.peers.iter().map(|p| p.allowed_ips.len()).sum::<usize>())),
             None => ("—".to_string(), "—".to_string()),
@@ -851,7 +874,7 @@ impl App {
     }
 }
 
-fn quick_item(ui: &Ui, pos: Pos2, width: f32, label: &str, value: &str, mono: bool) {
+pub(super) fn quick_item(ui: &Ui, pos: Pos2, width: f32, label: &str, value: &str, mono: bool) {
     let lg = ui.painter().layout_job(theme::caps(label, 11.0, 1.2, theme::MUTED));
     let mut vj = if mono {
         egui::text::LayoutJob::single_section(value.to_string(), theme::mono(13.0, theme::TEXT))
@@ -864,7 +887,7 @@ fn quick_item(ui: &Ui, pos: Pos2, width: f32, label: &str, value: &str, mono: bo
     ui.painter().galley(pos + Vec2::new(0.0, lg.size().y + 2.0), vg, theme::TEXT);
 }
 
-fn card_title(ui: &mut Ui, title: &str) {
+pub(super) fn card_title(ui: &mut Ui, title: &str) {
     widgets::text(ui, theme::caps(title, 13.0, 1.4, theme::MUTED));
     ui.add_space(12.0);
 }
@@ -876,19 +899,19 @@ struct Choice {
     hint: String,
 }
 
-enum Row {
+pub(super) enum Row {
     Tags(Vec<String>),
     Copy(String),
 }
 
 /// Actions de l'utilisateur dans une liste de définitions.
 #[derive(Default)]
-struct ListOut {
-    copied: Option<String>,
+pub(super) struct ListOut {
+    pub copied: Option<String>,
 }
 
 /// Liste de définitions (`<dl>`) : libellé à gauche, valeurs à droite.
-fn definition_list(ui: &mut Ui, rows: &[(&str, Row)], out: &mut ListOut) {
+pub(super) fn definition_list(ui: &mut Ui, rows: &[(&str, Row)], out: &mut ListOut) {
     let label_w = rows
         .iter()
         .map(|(k, _)| ui.painter().layout_job(theme::job(*k, 13.0, Weight::Regular, theme::MUTED)).size().x)

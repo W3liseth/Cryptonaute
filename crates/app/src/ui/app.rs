@@ -17,6 +17,7 @@ use super::format;
 use super::theme::Mood;
 use crate::backend::{self, Backend, TunnelEntry};
 use crate::events::{self, Job};
+use crate::routing::{self, RoutingConfig, Router};
 use crate::{autostart, settings, tray, updater};
 
 /// Opération en cours sur un tunnel.
@@ -90,9 +91,51 @@ pub struct EditorState {
     pub focus_name: bool,
 }
 
+/// Onglet de la fenêtre principale.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tab {
+    Tunnels,
+    Applications,
+}
+
+/// Création ou modification d'une sortie.
+pub struct ExitEditor {
+    /// Nom de la sortie modifiée (`None` : nouvelle sortie).
+    pub previous: Option<String>,
+    pub target: Option<routing::Target>,
+    /// Port saisi par l'utilisateur, utilisé si `manual_port`.
+    pub manual_port: bool,
+    pub port: String,
+    /// Port choisi par Cryptonaute (libre).
+    pub auto_port: u16,
+    pub error: Option<String>,
+}
+
+/// Modification d'une application routée.
+pub struct AppEditor {
+    pub index: usize,
+    pub name: String,
+    pub args: String,
+    pub proxy_flag: bool,
+    pub error: Option<String>,
+}
+
+/// Choix d'une application à ajouter à une sortie.
+pub struct AppPicker {
+    /// Sortie qui recevra l'application.
+    pub exit: String,
+    /// Applications ouvertes (`None` : recherche en cours).
+    pub running: Option<Vec<routing::running::RunningApp>>,
+    pub filter: String,
+}
+
 pub enum Modal {
     Editor(Box<EditorState>),
+    AddApp(Box<AppPicker>),
     Confirm { name: String },
+    Exit(Box<ExitEditor>),
+    App(Box<AppEditor>),
+    ConfirmExit { name: String },
     Options,
     Notes(Vec<Release>),
     Update,
@@ -158,6 +201,16 @@ pub struct App {
     /// Interfaces réseau proposées pour les tunnels (`None` : pas encore lues).
     pub interfaces: Option<Result<Vec<NetInterface>, String>>,
     pub loading_interfaces: bool,
+    /// Onglet affiché.
+    pub tab: Tab,
+    /// Sorties réseau et applications routées.
+    pub routing: RoutingConfig,
+    /// Proxys des sorties.
+    pub router: Router,
+    /// Sortie affichée dans l'onglet « Applications ».
+    pub selected_exit: Option<String>,
+    /// Navigateurs Chromium installés (`None` : pas encore recherchés).
+    pub browsers: Option<Vec<routing::launch::Browser>>,
 }
 
 pub type UpdateInfoView = updater::UpdateInfo;
@@ -196,7 +249,20 @@ impl App {
             pacer: super::Pacer::default(),
             interfaces: None,
             loading_interfaces: false,
+            tab: Tab::Tunnels,
+            routing: RoutingConfig::default(),
+            router: Router::new(backend::is_demo()),
+            selected_exit: None,
+            browsers: None,
         };
+        app.routing = app.backend.routing();
+        // L'extension déjà installée suit la version de l'application (icônes comprises) :
+        // le navigateur prend les nouveaux fichiers quand on la recharge.
+        if !backend::is_demo() {
+            routing::extension::refresh();
+        }
+        app.router.sync(&app.routing);
+        app.selected_exit = app.routing.exits.first().map(|e| e.name.clone());
         app.refresh_options();
         app.load_tunnels(None);
         app.refresh_interfaces();
@@ -221,6 +287,12 @@ impl App {
                 self.toast(e, ToastKind::Error);
                 self.tunnels.clear();
             }
+        }
+        // Un tunnel renommé reste la cible de ses sorties (réglage mis à jour par le backend).
+        let routing = self.backend.routing();
+        if routing != self.routing {
+            self.routing = routing;
+            self.router.sync(&self.routing);
         }
         if let Some(sel) = select {
             self.selected = sel;
@@ -316,6 +388,7 @@ impl App {
         }
         let _ = was;
         self.sample_traffic();
+        self.refresh_router();
         if self.pending.is_none() {
             let gone: Vec<String> = prev_active.into_iter().filter(|n| !self.is_active(n)).collect();
             for name in gone {
@@ -376,7 +449,7 @@ impl App {
 
     /// Connecte (ou déconnecte) le tunnel `name`. `done` remplace le message de
     /// réussite. Connecter un tunnel actif le reconnecte : le service le remplace.
-    fn power(&mut self, name: String, disconnecting: bool, done: Option<String>) {
+    pub fn power(&mut self, name: String, disconnecting: bool, done: Option<String>) {
         let before: Vec<String> = self.active_list().iter().map(|s| s.name.clone()).collect();
         self.pending = Some(Pending {
             kind: if disconnecting { PendingKind::Disconnect } else { PendingKind::Connect },

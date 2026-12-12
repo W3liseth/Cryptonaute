@@ -25,6 +25,8 @@ interprocess = "2"
 ureq = { version = "3", features = ["json"] }
 minisign-verify = "0.2"
 semver = "1"
+# Routage par application : connexions liées à une interface réseau précise.
+socket2 = { version = "0.6", features = ["all"] }
 
 [target.'cfg(windows)'.dependencies]
 # Fenêtre native (déplacement sans redessin, voir `winmove`).
@@ -34,6 +36,9 @@ raw-window-handle = "0.6"
 workspace = true
 features = [
     "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Cryptography",

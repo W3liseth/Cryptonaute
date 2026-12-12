@@ -47,6 +47,7 @@ impl Scene {
         let delay = match scene.name.as_str() {
             "connected" | "multi" | "scrolled" | "network" | "network-menu" | "hide-show" => 6.0,
             "update-auto" => 4.0,
+            "apps" | "apps-only" | "apps-browsers" => 5.0,
             "network-switch" => 5.0,
             _ => 2.5,
         };
@@ -68,6 +69,10 @@ impl Scene {
             if let Some(name) = app.selected.clone() {
                 egui::Popup::open_id(ctx, egui::Id::new(format!("network-{name}")).with("menu"));
             }
+        }
+        // Menu des navigateurs détectés ouvert.
+        if scene.name == "apps-browsers" && elapsed > 3.0 {
+            egui::Popup::open_id(ctx, egui::Id::new("browser-rules").with("menu"));
         }
         if let Some(path) = &scene.output {
             if elapsed > delay && !scene.requested {
@@ -158,6 +163,38 @@ impl Scene {
                     crate::show_window();
                     crate::events::post(|app| app.toast("Fenêtre réaffichée", ToastKind::Info));
                 });
+            }
+            "apps" | "apps-browsers" => {
+                // Tunnel réservé aux applications, connecté, et sa sortie.
+                let _ = app.backend.set_apps_only("bureau-paris", true);
+                app.load_tunnels(Some(Some("bureau-paris".into())));
+                app.toggle_power();
+                app.set_tab(super::app::Tab::Applications);
+                app.select_exit("bureau-paris");
+            }
+            "apps-waiting" | "apps-bottom" => {
+                app.set_tab(super::app::Tab::Applications);
+                app.select_exit("bureau-paris");
+                app.scroll_to_bottom = self.name == "apps-bottom";
+            }
+            "apps-empty" => {
+                app.routing = Default::default();
+                app.router.sync(&app.routing);
+                app.set_tab(super::app::Tab::Applications);
+            }
+            "apps-add" => {
+                app.set_tab(super::app::Tab::Applications);
+                app.select_exit("bureau-paris");
+                app.open_app_picker("bureau-paris");
+            }
+            "apps-exit" => {
+                app.set_tab(super::app::Tab::Applications);
+                app.new_exit();
+            }
+            "apps-only" => {
+                let _ = app.backend.set_apps_only("bureau-paris", true);
+                app.load_tunnels(Some(Some("bureau-paris".into())));
+                app.toggle_power();
             }
             "toasts" => {
                 app.toast("Connecté à « bureau-paris »", ToastKind::Success);

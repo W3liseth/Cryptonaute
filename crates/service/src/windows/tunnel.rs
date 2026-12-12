@@ -75,7 +75,14 @@ impl WireGuardNt {
 impl Backend for WireGuardNt {
     type Tunnel = Tunnel;
 
-    fn up(&self, name: &str, cfg: &WgConfig, via: Option<&str>, others: &[Active<Tunnel>]) -> anyhow::Result<Tunnel> {
+    fn up(
+        &self,
+        name: &str,
+        cfg: &WgConfig,
+        via: Option<&str>,
+        apps_only: bool,
+        others: &[Active<Tunnel>],
+    ) -> anyhow::Result<Tunnel> {
         let driver = self.driver()?;
         let via = via.map(|alias| net::luid_of_alias(alias).map(|l| (alias, l))).transpose()?;
 
@@ -150,10 +157,17 @@ impl Backend for WireGuardNt {
             }
         }
         let luid = adapter.get_luid();
-        let full = cfg.is_full_tunnel();
+        let routing = if apps_only {
+            net::Routing::AppsOnly
+        } else if cfg.is_full_tunnel() {
+            net::Routing::Full
+        } else {
+            net::Routing::Split
+        };
+        let full = routing == net::Routing::Full;
         let configured = result
             .context("configuration de l'interface WireGuard refusée")
-            .and_then(|()| net::configure(luid, cfg, full))
+            .and_then(|()| net::configure(luid, cfg, routing))
             .and_then(|()| adapter.up().context("activation de l'adaptateur impossible"));
         if let Err(e) = configured {
             release(bound.as_deref().unwrap_or_default());
@@ -163,8 +177,9 @@ impl Backend for WireGuardNt {
         // car `adapter` est libéré en sortie de fonction.
 
         // WireGuardNT n'exclut que son propre adaptateur pour joindre ses pairs : sans
-        // route dédiée, ceux d'un tunnel partiel passeraient par la route par défaut
-        // d'un tunnel complet actif. On les épingle sur la passerelle physique.
+        // route dédiée, ceux d'un tunnel partiel (ou réservé aux applications)
+        // passeraient par la route par défaut d'un tunnel complet actif. On les
+        // épingle sur la passerelle physique.
         let pinned = match bound {
             Some(pinned) => pinned,
             None if full => Vec::new(),
@@ -214,6 +229,10 @@ impl Backend for WireGuardNt {
             }
         }
         stats
+    }
+
+    fn device(&self, tunnel: &Tunnel) -> Option<String> {
+        net::alias_of(tunnel.luid)
     }
 
     fn interfaces(&self, active: &[Active<Tunnel>]) -> anyhow::Result<Vec<NetInterface>> {

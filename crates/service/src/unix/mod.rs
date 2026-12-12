@@ -1,6 +1,7 @@
 //! Implémentation Linux / macOS : démon root (systemd ou launchd), socket Unix
 //! et WireGuard via `defguard_wireguard_rs`.
 
+mod apps;
 #[cfg(target_os = "linux")]
 mod firewall;
 pub mod install;
@@ -27,6 +28,7 @@ pub fn run() -> anyhow::Result<()> {
         tunnel::remove_stale_interfaces();
         firewall::remove();
         via::remove_stale_blocks();
+        apps::remove_stale();
     }
     let result = runtime.block_on(async {
         let shutdown = async {

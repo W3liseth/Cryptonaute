@@ -49,6 +49,10 @@
   réseaux des tunnels partiels restent prioritaires (voir [Tunnels simultanés](#tunnels-simultanés)).
 - **Choix de l'interface réseau** par tunnel : toutes les interfaces (le système choisit)
   ou une interface précise, Ethernet ou Wi-Fi par exemple (voir [Interface réseau d'un tunnel](#interface-réseau-dun-tunnel)).
+- **Routage par application** (onglet *Applications*) : chaque application, chaque
+  profil de navigateur et sa navigation privée peuvent sortir par le tunnel ou
+  l'interface réseau de votre choix, et un tunnel peut être réservé aux applications
+  sans toucher au trafic du système (voir [Routage par application](#routage-par-application)).
 - **Tunnel complet ou partiel**, DNS du tunnel, MTU, clé pré-partagée, keepalive.
 - **Configurations protégées** dans le profil de l'utilisateur (voir [Sécurité](#sécurité)).
 
@@ -123,6 +127,8 @@ par-dessus suffit, sans désinstaller l'ancienne version au préalable :
 | Se connecter / se déconnecter | bouton central, `Entrée`, double-clic dans la liste, ou menu de l'icône de notification |
 | Modifier / supprimer | boutons en haut à droite du tunnel, `Suppr` pour supprimer |
 | Options | bouton ⚙ en bas de la barre latérale, `Ctrl+,` (`⌘,`), ou *Options…* dans le menu de l'icône |
+| Onglets *Tunnels* / *Applications* | en haut de la fenêtre, `Ctrl+1` / `Ctrl+2` (`⌘1` / `⌘2`) |
+| Créer une sortie (onglet *Applications*) | *Nouvelle sortie* (`Ctrl+N`), `Suppr` pour la supprimer |
 
 Fermer la fenêtre la masque dans la zone de notification (si l'icône est activée) et
 les tunnels restent actifs. **Quitter Cryptonaute déconnecte les tunnels** (menu de
@@ -197,6 +203,76 @@ peut pas être joint par deux interfaces différentes par deux tunnels actifs.
 Les directives `PreUp`, `PostUp`, `PreDown`, `PostDown`, `Table`, `FwMark` et `SaveConfig`
 sont ignorées (et signalées à l'import) ; voir [Sécurité](#sécurité).
 
+### Routage par application
+
+L'onglet *Applications* fait passer des applications précises par un tunnel ou par une
+interface réseau (Ethernet, Wi-Fi…), quel que soit le routage du système. Exemple :
+Brave (profil *Perso*) par le VPN des États-Unis, sa navigation privée par un autre
+tunnel, et le profil *Travail* directement par la box.
+
+**Sorties.** Une sortie est un proxy local (SOCKS5 et HTTP sur le même port) lié à
+une interface : celle d'un tunnel Cryptonaute connecté, ou une interface du système.
+Elle porte le nom de ce tunnel ou de cette interface (et le suit si le tunnel est
+renommé). Son port est choisi automatiquement parmi les ports libres à partir de
+41080, et change si un autre programme le prend ; la case *Port manuel* permet de le
+fixer soi-même. Chaque connexion relayée est liée à cette
+interface (`IP_UNICAST_IF` sous Windows, `SO_BINDTODEVICE` sous Linux, `IP_BOUND_IF`
+sous macOS), puis vérifiée : si elle n'est pas partie par l'interface prévue, elle est
+fermée. Une sortie dont l'interface est indisponible (tunnel déconnecté, câble
+débranché) **refuse les connexions** : rien ne part jamais par une autre interface. Les
+noms sont résolus par les serveurs DNS du tunnel, à travers lui (DNS du système pour une
+interface). Les sorties tournent dans l'application, sans privilèges : elles s'arrêtent
+quand on la quitte.
+
+**Applications.** Dans une sortie, *Ajouter une application…* liste les applications
+ouvertes (Windows : programmes ayant une fenêtre ; Linux : programmes de la session
+graphique ; macOS : applications `.app` lancées) ; *Parcourir…* choisit un autre
+programme. *Navigateurs détectés* propose chaque profil des navigateurs Chromium installés (Brave,
+Chrome, Edge, Vivaldi, Chromium) ainsi que leur navigation privée. *Lancer* démarre
+l'application à travers la sortie :
+
+- navigateurs Chromium et applications Electron : options `--proxy-server` (SOCKS5,
+  noms résolus par la sortie) et `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` ;
+- autres programmes : variables `HTTP_PROXY`, `HTTPS_PROXY` et `ALL_PROXY`, respectées
+  par beaucoup d'outils et de bibliothèques, mais pas par toutes.
+
+Une application déjà ouverte garde ses connexions : fermez-la avant de la lancer ici.
+Les profils d'un navigateur partagent un même processus : si le navigateur est déjà
+ouvert, une nouvelle fenêtre lancée par Cryptonaute rejoint ce processus et ne change
+pas de sortie.
+
+**Profils et navigation privée : l'extension.** Pour choisir la sortie de chaque
+profil d'un navigateur Chromium, et séparément celle de sa navigation privée, sans
+relancer le navigateur, installez l'extension Cryptonaute : *Installer l'extension*
+l'écrit dans le dossier de données (`extension-navigateur`), l'ouvre et copie son
+chemin. Dans le navigateur, `brave://extensions` (ou `chrome://extensions`…) › *Mode
+développeur* › *Charger l'extension non empaquetée*, puis autorisez-la en navigation
+privée. Son icône propose, dans chaque profil, la sortie des fenêtres normales et celle
+de la navigation privée, parmi les sorties de Cryptonaute ; elle suit la sortie choisie
+si son port change. Elle règle le proxy du profil
+(API `chrome.proxy`) et bloque le trafic WebRTC hors du proxy. Firefox n'est pas pris
+en charge.
+
+**Autres applications.** Toute application qui accepte un proxy SOCKS5 ou HTTP peut
+utiliser une sortie : indiquez-lui l'adresse affichée dans la carte *Autres applications*.
+
+**Tunnel réservé aux applications.** Dans l'en-tête d'un tunnel, la puce *Système et
+applications* / *Applications uniquement* choisit son rôle. Réservé aux applications, un
+tunnel ne pose ni routes ni DNS pour le système : seules les sorties qui le ciblent
+l'utilisent. On peut ainsi garder un tunnel complet pour le système et en réserver
+d'autres, même configurés en `0.0.0.0/0`, à quelques applications. Le service lui donne
+une route par défaut qui ne sert qu'aux connexions liées à son interface :
+
+| Système | Route du tunnel réservé aux applications |
+|---|---|
+| Windows | route par défaut sur l'interface du tunnel, métrique 9000 (jamais choisie par le système) |
+| Linux | table de routage dédiée (52000 + n) et règle `oif` : seules les connexions liées à l'interface la consultent |
+| macOS | route par défaut liée à l'interface (`-ifscope`) |
+
+Un tunnel partiel (sans `0.0.0.0/0`) ciblé par une sortie ne laisse joindre que ses
+propres réseaux. Le choix est propre à chaque utilisateur et suit un renommage ; il
+demande un service à jour (protocole 5).
+
 ### Mises à jour
 
 Cryptonaute recherche les nouvelles versions au démarrage puis toutes les 6 heures
@@ -233,6 +309,7 @@ Les tunnels actifs sont déconnectés pendant l'installation (le service est red
 │ • stockage des configurations │  socket Unix (Linux/mac) │ • crée l'interface WireGuard     │
 │ • icône de notification       │ ◀─────────────────────── │ • adresses, routes, DNS, MTU     │
 │ • lancement au démarrage      │        statut            │ • statistiques du tunnel         │
+│ • sorties (proxys locaux)     │                          │                                  │
 └───────────────────────────────┘                          └──────────────────────────────────┘
 ```
 
@@ -246,6 +323,8 @@ trois opérations : *connecter* (nom + configuration), *déconnecter* et *statut
 | [`crates/common`](crates/common) | Parseur et validateur `wg-quick`, protocole IPC — partagé et testé |
 | [`crates/service`](crates/service) | Service privilégié : `windows/` (SCM, WireGuardNT, IP Helper, named pipe) et `unix/` (systemd/launchd, [`defguard_wireguard_rs`](https://github.com/DefGuard/wireguard-rs), socket Unix, nftables) |
 | [`crates/app`](crates/app) | Application : stockage, client IPC, zone de notification ([`tray-icon`](https://github.com/tauri-apps/tray-icon)), options, mises à jour |
+| [`crates/app/src/routing`](crates/app/src/routing) | Routage par application : proxys SOCKS5/HTTP liés à une interface, DNS par l'interface, lancement des applications, détection des navigateurs |
+| [`crates/app/browser-extension`](crates/app/browser-extension) | Extension Chromium (Manifest V3) : sortie par profil et pour la navigation privée |
 | [`crates/app/src/ui`](crates/app/src/ui) | Interface native [egui](https://github.com/emilk/egui) (rendu OpenGL ; wgpu sous macOS et en repli : DirectX 12, Metal, Vulkan) |
 
 ## Sécurité
@@ -279,6 +358,13 @@ trois opérations : *connecter* (nom + configuration), *déconnecter* et *statut
   nom du fichier fait partie du message signé : un ancien installeur ne peut pas être
   présenté comme une version plus récente. Le téléchargement se fait uniquement en HTTPS,
   dans le dossier de données de l'utilisateur (jamais dans un dossier temporaire partagé).
+- **Sorties du routage par application** : elles écoutent uniquement sur `127.0.0.1`,
+  refusent les destinations locales (bouclage, adresses non spécifiées, multicast), ne
+  partent que par l'interface choisie (vérifiée sur chaque connexion) et refusent tout
+  plutôt que de basculer. Comme tout proxy local, un autre programme de l'ordinateur
+  peut s'en servir. L'annuaire des sorties lu par l'extension n'est servi qu'aux
+  requêtes adressées à `127.0.0.1` ou `localhost` (protection contre le DNS rebinding).
+  Elles tournent dans l'application, sans privilèges.
 
 ## Compiler depuis les sources
 
@@ -442,7 +528,10 @@ Scènes : `main`, `connected`, `multi` (deux tunnels), `scrolled`, `network` (in
 réseau imposée), `network-menu` (sa liste ouverte), `network-switch` (changement d'interface d'un tunnel
 connecté), `editor`, `new`, `confirm`, `options`, `notes`, `update`,
 `update-auto` (proposition automatique, après fermeture de l'éditeur), `toasts`,
-`hide-show`.
+`hide-show`, `apps` (onglet *Applications*, sortie prête), `apps-add` (applications ouvertes), `apps-waiting` (tunnel cible
+déconnecté), `apps-bottom` (extension et adresses), `apps-browsers` (navigateurs
+détectés), `apps-empty` (aucune sortie), `apps-exit` (création d'une sortie),
+`apps-only` (tunnel réservé aux applications).
 
 L'interface est rendue en OpenGL (Metal via wgpu sous macOS) ; si OpenGL ne démarre pas,
 l'application se relance d'elle-même avec wgpu (DirectX 12, Vulkan). `CRYPTONAUTE_RENDERER=wgpu`
@@ -456,7 +545,7 @@ Exécuter le service au premier plan, avec les journaux dans la console :
 | Linux | `sudo cryptonaute-service run` | `journalctl -u cryptonaute` |
 | macOS | `sudo cryptonaute-service run` | `/var/log/cryptonaute.log` |
 
-`pwsh scripts/gen-icons.ps1` régénère les icônes (application et zone de notification).
+`pwsh scripts/gen-icons.ps1` régénère les icônes (application, zone de notification et extension de navigateur).
 
 ## Structure du dépôt
 
@@ -489,6 +578,12 @@ cryptonaute/
   Elle doit être connectée au moment de la connexion. Sous macOS, le blocage est posé
   par la surveillance : jusqu'à 2 s de trafic peuvent encore emprunter une autre
   interface juste après la perte de celle choisie.
+- **Routage par application** : TCP seulement (pas d'UDP, donc pas de QUIC ni de jeux en
+  ligne par une sortie) ; une application qui ignore le proxy sort par le routage du
+  système. Pas de routage par processus au niveau du système (filtre WFP, cgroups) :
+  il faut lancer l'application par Cryptonaute, l'extension, ou lui indiquer le proxy.
+  Les sorties s'arrêtent quand Cryptonaute est quitté. L'extension n'est pas publiée
+  sur une boutique : elle se charge en mode développeur.
 - **Poste partagé** : tout utilisateur connecté peut désactiver le tunnel d'un autre.
 - **Paquets non signés** : signature Authenticode (Windows) et signature + notarisation
   Apple (macOS) à mettre en place pour une diffusion publique.

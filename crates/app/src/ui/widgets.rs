@@ -233,6 +233,28 @@ pub fn tag(ui: &mut Ui, text: &str, fill: Color32, color: Color32) -> Response {
 }
 
 /// Interrupteur (`.switch`) ; renvoie vrai si l'état a été inversé.
+/// Case à cocher suivie de son libellé.
+pub fn checkbox(ui: &mut Ui, on: &mut bool, label: &str, accent: Accent) -> Response {
+    let galley = ui.painter().layout_job(theme::job(label, 13.0, Weight::Regular, theme::TEXT));
+    let size = Vec2::new(18.0 + 10.0 + galley.size().x, galley.size().y.max(18.0));
+    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
+    let response_id = response.id;
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    let hover = hover_anim(ui, response_id, response.hovered());
+    let t = ui.ctx().animate_bool_with_time(response_id.with("check"), *on, 0.15);
+    let boxr = Rect::from_min_size(Pos2::new(rect.left(), rect.center().y - 9.0), Vec2::splat(18.0));
+    let border = theme::lerp(theme::lerp(theme::BORDER_STRONG, theme::TEXT_2, hover * 0.4), accent.a1, t);
+    ui.painter().add(RectShape::new(boxr, cr(5.0), theme::lerp(theme::SURFACE, accent.a1, t), Stroke::new(1.0, border), StrokeKind::Inside));
+    if t > 0.0 {
+        icons::paint_centered(ui, Icon::Check, boxr.center(), 13.0, theme::fade(Color32::WHITE, t));
+    }
+    ui.painter().galley(Pos2::new(boxr.right() + 10.0, rect.center().y - galley.size().y / 2.0), galley, theme::TEXT);
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
 pub fn switch(ui: &mut Ui, id: Id, on: &mut bool, enabled: bool, accent: Accent) -> Response {
     let (rect, mut response) = ui.allocate_exact_size(Vec2::new(38.0, 22.0), if enabled { Sense::click() } else { Sense::hover() });
     if enabled && response.clicked() {

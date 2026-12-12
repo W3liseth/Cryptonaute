@@ -85,3 +85,13 @@ foreach ($img in $images) { $bw.Write($img) }
 $bw.Flush()
 [System.IO.File]::WriteAllBytes((Join-Path $outDir 'icon.ico'), $out.ToArray())
 Write-Host "Icônes générées dans $outDir"
+
+# Icônes de l'extension de navigateur (mêmes que l'application)
+$extDir = Join-Path $PSScriptRoot '..\crates\app\browser-extension\icons'
+New-Item -ItemType Directory -Force $extDir | Out-Null
+foreach ($sz in 16, 32, 48, 128) {
+    $b = New-IconBitmap $sz
+    $b.Save((Join-Path $extDir "icon-$sz.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+    $b.Dispose()
+}
+Write-Host "Icônes de l'extension générées dans $extDir"

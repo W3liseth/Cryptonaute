@@ -13,6 +13,7 @@ pub mod icons;
 mod overlays;
 mod paint;
 mod power;
+mod routing;
 pub mod theme;
 mod view;
 mod widgets;
@@ -98,7 +99,29 @@ impl App {
             self.save_editor();
             return;
         }
-        if modal_open || ctx.egui_wants_keyboard_input() {
+        if modal_open {
+            return;
+        }
+        if shortcut(Key::Num1) {
+            self.set_tab(app::Tab::Tunnels);
+            return;
+        } else if shortcut(Key::Num2) {
+            self.set_tab(app::Tab::Applications);
+            return;
+        }
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if self.tab == app::Tab::Applications {
+            if shortcut(Key::N) {
+                self.new_exit();
+            } else if pressed(Key::Delete) {
+                self.ask_delete_exit();
+            } else if pressed(Key::ArrowDown) {
+                self.select_exit_relative(1);
+            } else if pressed(Key::ArrowUp) {
+                self.select_exit_relative(-1);
+            }
             return;
         }
         if shortcut(Key::N) {
